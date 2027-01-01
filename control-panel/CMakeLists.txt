@@ -37,6 +37,7 @@ qt_add_executable(dns-control-panel
     signatureverify.cpp
     signatureverify.h
     trustedkeys.qrc
+    appicon.qrc
     versioncard.cpp
     versioncard.h
     servicecard.cpp
@@ -169,6 +170,7 @@ if(BUILD_TESTING)
         signatureverify.cpp
         signatureverify.h
         trustedkeys.qrc
+        appicon.qrc
         versioncard.cpp
         versioncard.h
         servicecard.cpp

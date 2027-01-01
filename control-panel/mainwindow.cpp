@@ -14,6 +14,7 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFormLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -41,6 +42,7 @@ MainWindow::MainWindow(QWidget *parent)
 {
     m_network->setProxy(QNetworkProxy::NoProxy);
     setWindowTitle(tr("DNS Control Panel"));
+    setWindowIcon(QIcon(QStringLiteral(":/dns-control-panel/icon.png")));
     resize(720, 600);
     setStyleSheet(QStringLiteral(
         "QPushButton[primaryAction=\"true\"] { background-color: #238636; color: white; "

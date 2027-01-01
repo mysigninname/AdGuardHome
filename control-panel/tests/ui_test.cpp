@@ -185,6 +185,7 @@ void UiTest::preview()
 
     MainWindow window;
     window.show();
+    QVERIFY(!window.windowIcon().pixmap(32, 32).isNull());
     const auto cards = window.findChildren<ServiceCard *>();
     QCOMPARE(cards.size(), 2);
     for (const auto *card : cards) {
