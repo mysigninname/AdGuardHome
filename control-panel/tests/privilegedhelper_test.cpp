@@ -508,9 +508,30 @@ void PrivilegedHelperTest::ownedUninstallNonSystemd()
     QVERIFY(update.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
                                .filePath(QStringLiteral("dns-control-helper"));
+    QFile daemon(directory.filePath(QStringLiteral("daemon")));
+    QVERIFY(daemon.open(QIODevice::WriteOnly));
+    // Like the real tool, exit 1 when there is nothing to start or stop.
+    const QByteArray daemonScript(
+        "#!/bin/sh\n"
+        "if [ -e /etc/running ]; then case \"$1\" in --start) exit 1;; esac; exit 0; fi\n"
+        "case \"$1\" in --status) exit 3;; --stop) exit 1;; esac\n"
+        "exit 0\n");
+    QCOMPARE(daemon.write(daemonScript), qint64(daemonScript.size()));
+    daemon.close();
+    QVERIFY(daemon.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     const QString script = QStringLiteral(
         "set -e; mkdir -p /etc/init.d; "
         "\"$1\" install \"$2\" AdGuardHome /tmp/input.tar.gz \"$3\"; "
+        "if [ \"$2\" = sysvinit ]; then "
+        "grep -q -- '--logfile /var/log/AdGuardHome.log' /etc/init.d/AdGuardHome; "
+        "\"$1\" sysvinit stop AdGuardHome; : > /etc/running; "
+        "\"$1\" sysvinit start AdGuardHome; "
+        "if \"$1\" sysvinit stop missing; then exit 1; fi; rm /etc/running; "
+        "printf entry > /var/log/AdGuardHome.log; chmod 600 /var/log/AdGuardHome.log; "
+        "test \"$(\"$1\" read-log AdGuardHome)\" = entry; "
+        "ln -sf /etc/update-args /var/log/dnscrypt-proxy.log; "
+        "if \"$1\" read-log dnscrypt-proxy; then exit 1; fi; "
+        "if \"$1\" read-log ../../etc/shadow; then exit 1; fi; fi; "
         "printf kept > /opt/AdGuardHome/conf/keep; "
         "\"$1\" uninstall \"$2\" AdGuardHome keep-config; "
         "test ! -e /opt/AdGuardHome/AdGuardHome; test ! -e /etc/init.d/AdGuardHome; "
@@ -527,7 +548,9 @@ void PrivilegedHelperTest::ownedUninstallNonSystemd()
                              QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
                              QStringLiteral("--tmpfs"), QStringLiteral("/run"),
                              QStringLiteral("--tmpfs"), QStringLiteral("/usr/sbin"),
-                             QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/var/log"),
+                             QStringLiteral("--dev"), QStringLiteral("/dev"),
+                             QStringLiteral("--ro-bind"), daemon.fileName(),
                              QStringLiteral("/usr/sbin/start-stop-daemon"),
                              QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
                              QStringLiteral("/usr/sbin/rc-service"),

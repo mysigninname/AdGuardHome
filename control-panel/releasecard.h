@@ -13,6 +13,7 @@ class QNetworkAccessManager;
 class QPushButton;
 class QProcess;
 class QNetworkReply;
+class QProgressBar;
 
 class ReleaseCard : public QGroupBox
 {
@@ -38,6 +39,7 @@ private:
     QPushButton *m_button;
     QPushButton *m_download;
     QPushButton *m_update;
+    QProgressBar *m_progress;
     QNetworkAccessManager *m_network;
     QString m_localVersion;
     QString m_latestVersion;

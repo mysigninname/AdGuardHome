@@ -107,7 +107,60 @@ int runSysVinit(const char *action, const char *service)
     char *arguments[] = {
         const_cast<char *>(script), const_cast<char *>(action), nullptr
     };
-    return run(script, arguments);
+    const int result = run(script, arguments);
+    if (result == 0 || ::strcmp(action, "restart") == 0)
+        return result;
+    // start-stop-daemon exits 1 when there is nothing to do; accept that if the
+    // service is already in the requested state.
+    char *query[] = {const_cast<char *>(script), const_cast<char *>("status"), nullptr};
+    const int status = run(script, query);
+    const bool satisfied = ::strcmp(action, "start") == 0 ? status == 0
+                                                          : status == 1 || status == 3;
+    return satisfied ? 0 : result;
+}
+
+int printServiceLog(const char *service)
+{
+    const char *path = 0;
+    if (::strcmp(service, "AdGuardHome") == 0)
+        path = "/var/log/AdGuardHome.log";
+    else if (::strcmp(service, "dnscrypt-proxy") == 0)
+        path = "/var/log/dnscrypt-proxy.log";
+    else
+        return 64;
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return 66;
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != 0
+        || info.st_nlink != 1) {
+        ::close(fd);
+        return 66;
+    }
+    const off_t limit = 65536;
+    if (info.st_size > limit && ::lseek(fd, info.st_size - limit, SEEK_SET) < 0) {
+        ::close(fd);
+        return 74;
+    }
+    char buffer[4096];
+    off_t remaining = limit;
+    int result = 0;
+    while (remaining > 0) {
+        const ssize_t count = ::read(fd, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count < 0)
+            result = 74;
+        if (count <= 0)
+            break;
+        if (::write(STDOUT_FILENO, buffer, static_cast<size_t>(count)) != count) {
+            result = 74;
+            break;
+        }
+        remaining -= count;
+    }
+    ::close(fd);
+    return result;
 }
 
 int runOpenRC(const char *action, const char *service)
@@ -646,7 +699,7 @@ int removeService(const char *init, const char *service, bool deleteConfig)
         char *stop[] = {script, const_cast<char *>("stop"), nullptr};
         if (!isRegularExecutable(script))
             return 69;
-        if (run(script, stop) != 0)
+        if (runSysVinit("stop", service) != 0)
             return 75;
         if (!isRegularExecutable("/usr/sbin/update-rc.d"))
             return 69;
@@ -758,7 +811,7 @@ int installAdGuard(const char *init, const char *archivePath, const char *digest
             "# Short-Description: AdGuard Home DNS server\n"
             "### END INIT INFO\n"
             "case \"$1\" in\n"
-            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/AdGuardHome.pid --exec /opt/AdGuardHome/AdGuardHome -- -s run -w /opt/AdGuardHome ;;\n"
+            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/AdGuardHome.pid --exec /opt/AdGuardHome/AdGuardHome -- -s run -w /opt/AdGuardHome --logfile /var/log/AdGuardHome.log ;;\n"
             " stop) /sbin/start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/AdGuardHome.pid --remove-pidfile ;;\n"
             " restart) $0 stop; $0 start ;;\n"
             " status) /sbin/start-stop-daemon --status --pidfile /run/AdGuardHome.pid >/dev/null 2>&1 ;;\n"
@@ -865,7 +918,7 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
             "# Short-Description: dnscrypt-proxy\n"
             "### END INIT INFO\n"
             "case \"$1\" in\n"
-            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/dnscrypt-proxy.pid --exec /opt/dnscrypt-proxy/dnscrypt-proxy -- -config /opt/dnscrypt-proxy/dnscrypt-proxy.toml ;;\n"
+            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/dnscrypt-proxy.pid --exec /opt/dnscrypt-proxy/dnscrypt-proxy -- -config /opt/dnscrypt-proxy/dnscrypt-proxy.toml -logfile /var/log/dnscrypt-proxy.log ;;\n"
             " stop) /sbin/start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/dnscrypt-proxy.pid --remove-pidfile ;;\n"
             " restart) $0 stop; $0 start ;;\n"
             " status) /sbin/start-stop-daemon --status --pidfile /run/dnscrypt-proxy.pid >/dev/null 2>&1 ;;\n"
@@ -963,8 +1016,11 @@ int main(int argc, char **argv)
         return removeService(argv[2], argv[3],
                              ::strcmp(argv[4], "delete-config") == 0);
     }
+    if (argc == 3 && ::strcmp(argv[1], "read-log") == 0)
+        return printServiceLog(argv[2]);
     if (argc != 4) {
         std::fprintf(stderr, "Usage: dns-control-helper <manager> <action> <service>\n"
+                             "       dns-control-helper read-log <service>\n"
                              "       dns-control-helper check-port <numeric-address> <port>\n"
                              "       dns-control-helper install <manager> <service> <archive> <sha256>\n"
                              "       dns-control-helper uninstall <manager> <service> <keep-config|delete-config>\n");

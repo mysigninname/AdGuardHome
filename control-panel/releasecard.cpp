@@ -15,6 +15,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPushButton>
+#include <QProgressBar>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -57,6 +58,7 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
       m_button(new QPushButton(tr("Check latest release online"), this)),
       m_download(new QPushButton(tr("Download and verify release"), this)),
       m_update(new QPushButton(tr("Install verified download…"), this)),
+      m_progress(new QProgressBar(this)),
       m_network(network ? network : new QNetworkAccessManager(this)),
       m_backend(detectServiceBackend()),
       m_dnscrypt(name.contains(QStringLiteral("dnscrypt"), Qt::CaseInsensitive))
@@ -105,6 +107,9 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
     m_download->setEnabled(false);
     m_update->setEnabled(false);
     layout->addWidget(m_download);
+    m_progress->setAccessibleName(tr("Download progress"));
+    m_progress->hide();
+    layout->addWidget(m_progress);
     layout->addWidget(m_update);
     m_result->setTextFormat(Qt::PlainText);
     m_result->setAccessibleName(tr("Latest release result"));
@@ -160,6 +165,7 @@ void ReleaseCard::showRelease()
 
 void ReleaseCard::check()
 {
+    m_progress->hide();
     m_latestVersion.clear();
     m_assetUrl.clear();
     m_downloadReady = false;
@@ -339,6 +345,7 @@ void ReleaseCard::downloadUrl(const QUrl &url)
             && url.host() != QLatin1String("release-assets.githubusercontent.com")
             && url.host() != QLatin1String("api.github.com"))) {
         m_result->setText(tr("The download URL was not on an expected official GitHub host."));
+        m_progress->hide();
         m_download->setEnabled(true);
         m_button->setEnabled(true);
         return;
@@ -347,11 +354,25 @@ void ReleaseCard::downloadUrl(const QUrl &url)
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setRawHeader("Accept", "application/octet-stream");
     request.setRawHeader("User-Agent", "DNS-Control-Panel");
+    m_progress->setRange(0, 0);
+    m_progress->setFormat(m_downloadingSignature ? tr("Downloading signature…")
+                                                 : tr("Downloading archive…"));
+    m_progress->show();
     auto *reply = m_network->get(request);
     reply->setReadBufferSize(65536);
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+        if (total <= 0 || received < 0) {
+            m_progress->setRange(0, 0);
+            return;
+        }
+        m_progress->setRange(0, 100);
+        m_progress->setValue(static_cast<int>(qBound<qint64>(0, received, total) * 100.0 / total));
+        m_progress->setFormat(m_downloadingSignature ? tr("Downloading signature: %p%")
+                                                     : tr("Downloading archive: %p%"));
+    });
     connect(reply, &QNetworkReply::readyRead, reply, [this, reply] {
         m_downloadData.append(reply->read(65536));
         if (m_downloadData.size() > 1024 * 1024 * 1024) {
@@ -376,6 +397,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         const QUrl location = reply->header(QNetworkRequest::LocationHeader).toUrl();
         reply->deleteLater();
         if (++m_redirects > 5 || !location.isValid()) {
+            m_progress->hide();
             m_downloadData.clear();
             m_result->setText(tr("The download redirected too many times or used an invalid target."));
             m_download->setEnabled(true);
@@ -386,6 +408,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         return;
     }
     if (reply->error() != QNetworkReply::NoError || httpStatus != 200) {
+        m_progress->hide();
         m_downloadData.clear();
         m_result->setText(tr("The official asset could not be downloaded. Check connectivity and try again."));
         m_download->setEnabled(true);
@@ -393,6 +416,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         return;
     }
 
+    m_progress->hide();
     if (m_downloadingSignature) {
         QFile signature(m_tempSignature);
         if (!signature.open(QIODevice::WriteOnly | QIODevice::Truncate)

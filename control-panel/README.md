@@ -179,10 +179,13 @@ verified and client DNS is tested.
 Each service card provides a bounded log viewer. systemd uses `journalctl`
 without elevation for the fixed service unit. OpenRC first uses `journalctl`
 with the service name, then falls back to a tail of `/var/log/messages`.
-SysVinit tails fixed `/var/log/AdGuardHome.log` or
-`/var/log/dnscrypt-proxy.log` files. The viewer is capped at 64 KiB, and logs
-may contain sensitive network or configuration information. It does not
-attempt privilege escalation for log access.
+SysVinit tails `/var/log/AdGuardHome.log` or `/var/log/dnscrypt-proxy.log`,
+which new installations write. If a log is readable only by root, opening the
+viewer requests authorization to read that fixed file. Services installed by
+version 0.1.7 or earlier do not write these files; uninstall keeping
+configuration and install again to enable them. Uninstall does not delete logs.
+The viewer is capped at 64 KiB, and logs may contain sensitive network or
+configuration information.
 
 ## Offline local installation
 
@@ -319,6 +322,8 @@ the pinned public key.
 Verified downloads are retained in a private `dns-control-download-*` folder
 under the control panel's home directory (the AppImage's adjacent `.home`
 directory when in use). Their full paths are displayed after verification.
+Download progress is shown for the archive and any separate signature; an
+indeterminate indicator is used when the server does not report a total size.
 Incomplete or unverified downloads are removed when the card is destroyed or
 another download begins. Users must confirm installation.
 The installer refuses to replace an executable, backup, or service definition

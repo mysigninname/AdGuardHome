@@ -42,4 +42,5 @@ private:
     QTimer *m_timer;
     bool m_busy = false;
     bool m_available = false;
+    QString m_state;
 };

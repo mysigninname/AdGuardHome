@@ -69,8 +69,10 @@ void ServiceCard::setBackend(const ServiceBackend &backend)
 void ServiceCard::setBusy(bool busy)
 {
     m_busy = busy;
-    m_start->setEnabled(!busy && m_available);
-    m_stop->setEnabled(!busy && m_available);
+    m_start->setEnabled(!busy && m_available && m_state != QLatin1String("running")
+                        && m_state != QLatin1String("active"));
+    m_stop->setEnabled(!busy && m_available && m_state != QLatin1String("stopped")
+                       && m_state != QLatin1String("inactive"));
     m_restart->setEnabled(!busy && m_available);
     m_logs->setEnabled(!busy);
     m_uninstall->setEnabled(!busy && m_available);
@@ -165,11 +167,13 @@ void ServiceCard::startStatus()
 void ServiceCard::finishStatus(QProcess *process, bool started)
 {
     m_available = false;
+    m_state.clear();
     const auto status = parseInitStatus(m_backend.init, process->readAllStandardOutput(),
                                         started && process->exitStatus() == QProcess::NormalExit,
                                         process->exitCode());
     if (status.kind == ServiceStatus::Loaded) {
         m_available = true;
+        m_state = status.activeState;
         if (status.activeState == QLatin1String("unknown")) {
             m_status->setText(tr("Service state is unknown. Check the service using your system tools."));
         } else {
@@ -217,6 +221,7 @@ void ServiceCard::showLogs()
     auto *timeout = new QTimer(process);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    int timeoutMs = 5000;
     connect(process, &QProcess::errorOccurred, &dialog, [text](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
             text->setPlainText(QObject::tr("The system log viewer could not be started. "
@@ -253,6 +258,15 @@ void ServiceCard::showLogs()
             const QByteArray tail = file.read(65536);
             text->setPlainText(tail.isEmpty() ? tr("The service log is empty.")
                                                : QString::fromUtf8(tail));
+        } else if (file.exists()
+                   && QFileInfo(m_backend.authorizationProgram).isExecutable()
+                   && QFileInfo(m_backend.privilegedHelper).isExecutable()) {
+            text->setPlainText(tr("This log is readable only by an administrator. "
+                                  "Waiting for authorization…"));
+            timeoutMs = 120000;
+            process->start(m_backend.authorizationProgram,
+                           {m_backend.privilegedHelper, QStringLiteral("read-log"),
+                            serviceName(m_service)});
         } else {
             bool readable = false;
             QByteArray matching;
@@ -277,8 +291,10 @@ void ServiceCard::showLogs()
                                       "The optional file %1 could not be opened.").arg(path));
             else
                 text->setPlainText(tr("No service log or readable system log was found. "
-                                      "The optional file %1 may not exist or may require permission. "
-                                      "Check the service's logging configuration and system log viewer.")
+                                      "The file %1 does not exist or cannot be read. Services "
+                                      "installed by version 0.1.7 or earlier do not write it: "
+                                      "uninstall keeping configuration, then install again to "
+                                      "enable logging.")
                                        .arg(path));
         }
     } else if (m_backend.init == InitSystem::OpenRC
@@ -300,7 +316,7 @@ void ServiceCard::showLogs()
         }
     }
     if (process->state() != QProcess::NotRunning)
-        timeout->start(5000);
+        timeout->start(timeoutMs);
     dialog.exec();
 }
 
@@ -457,10 +473,17 @@ void ServiceCard::runAction(ServiceAction action)
                                      ? tr("Another control-panel service operation is in progress. Wait for it to finish and retry.")
                                      : tr("The control panel could not safely lock /run/dns-control-panel.lock. "
                                           "Check /run and the lock file with an administrator."));
+        } else if (status == QProcess::NormalExit && code == 126) {
+            QMessageBox::warning(this, tr("Action not started"),
+                                 tr("Authorization was cancelled. The service was not changed."));
+        } else if (status == QProcess::NormalExit && code == 127) {
+            QMessageBox::warning(this, tr("Action not started"),
+                                 tr("Authorization failed or the service helper could not be run. "
+                                    "Check your polkit installation."));
         } else if (status != QProcess::NormalExit || code != 0) {
             QMessageBox::warning(this, tr("Action failed"),
-                                 tr("Authorization was cancelled or the service action failed. "
-                                    "Check the service with your system's service manager and try again."));
+                                 tr("The service action failed. Check the service logs and your "
+                                    "system's service manager, then try again."));
         }
         refresh();
     });

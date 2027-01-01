@@ -33,6 +33,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
 #include <QScrollArea>
@@ -107,8 +108,56 @@ protected:
         Q_UNUSED(operation);
         Q_UNUSED(outgoingData);
         const QByteArray metadata = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/test/archive.tar.gz"}]})";
-        return new FixtureReply(request, request.url().host() == QLatin1String("api.github.com")
-                                             ? metadata : archive, this);
+        const bool isMetadata = request.url().host() == QLatin1String("api.github.com");
+        return new FixtureReply(request, isMetadata ? metadata : archive, this);
+    }
+};
+
+class ProgressReply : public QNetworkReply
+{
+public:
+    ProgressReply(const QNetworkRequest &request, QObject *parent) : QNetworkReply(parent)
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+    }
+
+    void abort() override { close(); }
+    void report(qint64 received, qint64 total) { emit downloadProgress(received, total); }
+    void fail()
+    {
+        setError(QNetworkReply::ConnectionRefusedError, QStringLiteral("fixture failure"));
+        setFinished(true);
+        emit finished();
+    }
+    void redirect(const QUrl &target)
+    {
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 302);
+        setHeader(QNetworkRequest::LocationHeader, target);
+        setFinished(true);
+        emit finished();
+    }
+
+protected:
+    qint64 readData(char *, qint64) override { return -1; }
+};
+
+class ProgressNetwork : public QNetworkAccessManager
+{
+public:
+    ProgressReply *current = nullptr;
+
+protected:
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
+    {
+        if (request.url().host() == QLatin1String("api.github.com")) {
+            const QByteArray metadata = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/test/archive.tar.gz"}]})";
+            return new FixtureReply(request, metadata, this);
+        }
+        current = new ProgressReply(request, this);
+        return current;
     }
 };
 
@@ -133,6 +182,7 @@ private slots:
     void releaseArchitectureSelection();
     void dnscryptReleaseArchitecture();
     void releaseDownloadConfirmation();
+    void downloadProgress();
     void verifiedDownloadRetained();
     void localVersionChecks();
     void configurationPathKeyboardFocus();
@@ -334,8 +384,9 @@ void UiTest::openRcStatus()
     QTRY_COMPARE_WITH_TIMEOUT(runningLabel->text(), QStringLiteral("Service state: running"), 7000);
     QTRY_VERIFY_WITH_TIMEOUT(unknownLabel->text().startsWith(QStringLiteral("Service state is unknown")), 7000);
     const auto buttons = running.findChildren<QPushButton *>();
-    QVERIFY(!buttons.isEmpty());
-    QVERIFY(buttons.first()->isEnabled());
+    QVERIFY(buttons.size() > 2);
+    QVERIFY(!buttons.first()->isEnabled());
+    QVERIFY(buttons.at(1)->isEnabled());
 
     ServiceCard missing(QStringLiteral("AdGuard Home"), ServiceId::AdGuardHome,
                         {InitSystem::OpenRC, QStringLiteral("/bin/false")});
@@ -375,6 +426,7 @@ void UiTest::sysvStatus()
     QTRY_COMPARE_WITH_TIMEOUT(stoppedLabel->text(), QStringLiteral("Service state: stopped"), 7000);
     QVERIFY(missingLabel->text().startsWith(QStringLiteral("Service script not found")));
     QVERIFY(stopped.findChildren<QPushButton *>().first()->isEnabled());
+    QVERIFY(!stopped.findChildren<QPushButton *>().at(1)->isEnabled());
     QVERIFY(!missing.findChildren<QPushButton *>().first()->isEnabled());
 }
 
@@ -976,6 +1028,58 @@ void UiTest::releaseDownloadConfirmation()
     QVERIFY(!download->isEnabled());
 }
 
+void UiTest::downloadProgress()
+{
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("Fixture describes an x86-64 release.");
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray oldHome = qgetenv("HOME");
+    const bool hadHome = qEnvironmentVariableIsSet("HOME");
+    const auto restoreHome = qScopeGuard([&] {
+        if (hadHome)
+            qputenv("HOME", oldHome);
+        else
+            qunsetenv("HOME");
+    });
+    QVERIFY(qputenv("HOME", home.path().toUtf8()));
+    ProgressNetwork network;
+    ReleaseCard card(QStringLiteral("AdGuard Home releases"),
+                     QUrl(QStringLiteral("https://api.github.com/test")),
+                     QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"),
+                     nullptr, &network);
+    auto *check = card.findChildren<QPushButton *>().at(0);
+    auto *download = card.findChildren<QPushButton *>().at(1);
+    auto *progress = card.findChild<QProgressBar *>();
+    QVERIFY(progress);
+    QVERIFY(progress->isHidden());
+    check->click();
+    QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+    QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            dialog->button(QMessageBox::Yes)->click();
+    });
+    download->click();
+    QVERIFY(network.current);
+    QVERIFY(!progress->isHidden());
+    QCOMPARE(progress->minimum(), 0);
+    QCOMPARE(progress->maximum(), 0);
+    network.current->report(50, 200);
+    QCOMPARE(progress->maximum(), 100);
+    QCOMPARE(progress->value(), 25);
+    QVERIFY(progress->format().contains(QStringLiteral("archive")));
+    network.current->report(60, -1);
+    QCOMPARE(progress->maximum(), 0);
+    network.current->redirect(QUrl(QStringLiteral("https://release-assets.githubusercontent.com/test")));
+    QVERIFY(network.current);
+    QCOMPARE(progress->maximum(), 0);
+    network.current->report(75, 100);
+    QCOMPARE(progress->value(), 75);
+    network.current->fail();
+    QVERIFY(progress->isHidden());
+    QVERIFY(download->isEnabled());
+}
+
 void UiTest::verifiedDownloadRetained()
 {
     if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
@@ -1005,6 +1109,8 @@ void UiTest::verifiedDownloadRetained()
                          nullptr, &network);
         auto *check = card.findChildren<QPushButton *>().at(0);
         auto *download = card.findChildren<QPushButton *>().at(1);
+        auto *progress = card.findChild<QProgressBar *>();
+        QVERIFY(progress);
         QLabel *result = nullptr;
         for (auto *label : card.findChildren<QLabel *>()) {
             if (label->accessibleName() == QStringLiteral("Latest release result"))
@@ -1021,6 +1127,7 @@ void UiTest::verifiedDownloadRetained()
         QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 15000);
         QVERIFY2(result->text().contains(QStringLiteral("AdGuard executable signature verified")),
                  qPrintable(result->text()));
+        QVERIFY(progress->isHidden());
         const QStringList folders = QDir(home.path()).entryList(
             {QStringLiteral("dns-control-download-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
         QCOMPARE(folders.size(), 1);
