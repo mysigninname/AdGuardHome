@@ -90,6 +90,11 @@ if [ "$#" -gt 0 ]; then
     "$SHARUN" lib4bin --libs-only --with-hooks --dst-dir "$APPDIR" "$@"
 fi
 
+# Host EGL drivers and the Wayland client ABI must come from the same system.
+find "$APPDIR/shared/lib" \( -type f -o -type l \) \
+    \( -name 'libwayland-client.so*' -o -name 'libwayland-cursor.so*' \
+       -o -name 'libwayland-egl.so*' \) -delete
+
 sed "s/@VERSION@/$VERSION/g" "$PANEL/packaging/dns-control-panel.desktop" \
     > "$APPDIR/dns-control-panel.desktop"
 sed "s/@VERSION@/$VERSION/g" "$PANEL/packaging/dns-control-panel.desktop" \

@@ -32,3 +32,8 @@ host plugins. Qt selects its platform according to the session; an X11/XWayland
 session can use the bundled X11 plugin. It does not force root execution. The
 privileged helper remains outside the AppImage system install and requires an
 authorized system helper.
+
+The AppImage uses the host's Wayland client, cursor, and EGL libraries instead
+of bundling them. They must be installed for Wayland support. This lets host
+graphics drivers use the matching system Wayland libraries, but compatibility
+with a particular host or driver still requires testing.
