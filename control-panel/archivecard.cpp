@@ -158,6 +158,7 @@ void ArchiveCard::install()
                         tr("Install %1 %2 from:\n%3\n\n"
                            "SHA-256: %4\nArchitecture: %5\nVerification: %9\n\n"
                            "Planned changes:\n"
+                           "- create /opt if it is missing\n"
                            "- install the executable under %6\n"
                            "- create a %7 service definition (no automatic rollback)\n"
                            "- enable the service for boot and start it\n"
@@ -170,6 +171,7 @@ void ArchiveCard::install()
                            "root-owned configuration at /opt/dnscrypt-proxy/dnscrypt-proxy.toml. "
                            "Installation refuses existing executable, backup, or common service "
                            "definition paths; updates and reinstallations are not supported yet. "
+                           "Update an installed AdGuard Home using AdGuard Home itself. "
                            "These checks cannot establish service ownership, verify configuration, "
                            "detect every existing installation, or guarantee ports remain available.\n\n"
                            "An unverified archive will not be claimed as verified.")
@@ -225,6 +227,7 @@ void ArchiveCard::install()
             m_report->setText(tr("Installation stopped before changing system files: an executable, "
                                  "backup, or service definition already exists at a checked path. "
                                  "This preview cannot safely update or take over an existing installation. "
+                                 "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_report->setText(tr("The service may have been installed and started, but its ownership "

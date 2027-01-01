@@ -293,7 +293,7 @@ bool installPathsAvailable(const char *service)
 
 int installPrerequisites(const char *init, const char *service)
 {
-    if (!secureDirectory("/opt") || !secureDirectory("/etc"))
+    if ((!secureDirectory("/opt") && !pathAbsent("/opt")) || !secureDirectory("/etc"))
         return 78;
     if (::strcmp(init, "systemd") == 0) {
         if (!isRegularExecutable(systemctl()))
@@ -709,6 +709,8 @@ int installAdGuard(const char *init, const char *archivePath, const char *digest
     const int prerequisites = installPrerequisites(init, adguardName);
     if (prerequisites != 0)
         return prerequisites;
+    if (!secureDirectory("/") || !mkdirFixed("/opt", 0755) || !secureDirectory("/opt"))
+        return 78;
     if (!mkdirFixed("/opt/AdGuardHome", 0755))
         return 73;
     if (!secureDirectory("/opt/AdGuardHome"))
@@ -816,6 +818,8 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
     const int prerequisites = installPrerequisites(init, dnscryptName);
     if (prerequisites != 0)
         return prerequisites;
+    if (!secureDirectory("/") || !mkdirFixed("/opt", 0755) || !secureDirectory("/opt"))
+        return 78;
     if (!mkdirFixed("/opt/dnscrypt-proxy", 0755))
         return 73;
     if (!secureDirectory("/opt/dnscrypt-proxy"))

@@ -28,6 +28,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -50,6 +52,65 @@
 #include <QtTest>
 
 #include <memory>
+#include <cstring>
+
+class FixtureReply : public QNetworkReply
+{
+public:
+    FixtureReply(const QNetworkRequest &request, QByteArray body, QObject *parent)
+        : QNetworkReply(parent), m_body(std::move(body))
+    {
+        setRequest(request);
+        setUrl(request.url());
+        setOperation(QNetworkAccessManager::GetOperation);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+        open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+        QTimer::singleShot(0, this, [this] {
+            emit readyRead();
+            setFinished(true);
+            emit finished();
+        });
+    }
+
+    void abort() override { close(); }
+    qint64 bytesAvailable() const override
+    {
+        return m_body.size() - m_position + QNetworkReply::bytesAvailable();
+    }
+    bool isSequential() const override { return true; }
+
+protected:
+    qint64 readData(char *data, qint64 maxSize) override
+    {
+        const qint64 size = qMin(maxSize, m_body.size() - m_position);
+        if (size <= 0)
+            return -1;
+        std::memcpy(data, m_body.constData() + m_position, size);
+        m_position += size;
+        return size;
+    }
+
+private:
+    QByteArray m_body;
+    qint64 m_position = 0;
+};
+
+class FixtureNetwork : public QNetworkAccessManager
+{
+public:
+    QByteArray archive;
+
+protected:
+    QNetworkReply *createRequest(Operation operation, const QNetworkRequest &request,
+                                 QIODevice *outgoingData) override
+    {
+        Q_UNUSED(operation);
+        Q_UNUSED(outgoingData);
+        const QByteArray metadata = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/test/archive.tar.gz"}]})";
+        return new FixtureReply(request, request.url().host() == QLatin1String("api.github.com")
+                                             ? metadata : archive, this);
+    }
+};
 
 class UiTest : public QObject
 {
@@ -72,6 +133,7 @@ private slots:
     void releaseArchitectureSelection();
     void dnscryptReleaseArchitecture();
     void releaseDownloadConfirmation();
+    void verifiedDownloadRetained();
     void localVersionChecks();
     void configurationPathKeyboardFocus();
     void configurationDraftSave();
@@ -912,6 +974,115 @@ void UiTest::releaseDownloadConfirmation()
     QTRY_COMPARE_WITH_TIMEOUT(requests, 3, 7000);
     QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 7000);
     QVERIFY(!download->isEnabled());
+}
+
+void UiTest::verifiedDownloadRetained()
+{
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("Fixture describes an x86-64 release.");
+    QFile archive(qEnvironmentVariable("DNS_TEST_ADGUARD_ARCHIVE"));
+    if (!archive.open(QIODevice::ReadOnly) || !QFileInfo(QStringLiteral("/usr/bin/gpgv")).isExecutable())
+        QSKIP("Official AdGuard fixture and gpgv were not provided.");
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray oldHome = qgetenv("HOME");
+    const bool hadHome = qEnvironmentVariableIsSet("HOME");
+    const auto restoreHome = qScopeGuard([&] {
+        if (hadHome)
+            qputenv("HOME", oldHome);
+        else
+            qunsetenv("HOME");
+    });
+    QVERIFY(qputenv("HOME", home.path().toUtf8()));
+    FixtureNetwork network;
+    network.archive = archive.readAll();
+    QVERIFY(!network.archive.isEmpty());
+    QString savedPath;
+    {
+        ReleaseCard card(QStringLiteral("AdGuard Home releases"),
+                         QUrl(QStringLiteral("https://api.github.com/test")),
+                         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"),
+                         nullptr, &network);
+        auto *check = card.findChildren<QPushButton *>().at(0);
+        auto *download = card.findChildren<QPushButton *>().at(1);
+        QLabel *result = nullptr;
+        for (auto *label : card.findChildren<QLabel *>()) {
+            if (label->accessibleName() == QStringLiteral("Latest release result"))
+                result = label;
+        }
+        QVERIFY(result);
+        check->click();
+        QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+        QTimer::singleShot(0, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        download->click();
+        QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 15000);
+        QVERIFY2(result->text().contains(QStringLiteral("AdGuard executable signature verified")),
+                 qPrintable(result->text()));
+        const QStringList folders = QDir(home.path()).entryList(
+            {QStringLiteral("dns-control-download-*")}, QDir::Dirs | QDir::NoDotAndDotDot);
+        QCOMPARE(folders.size(), 1);
+        savedPath = QDir(home.path()).filePath(folders.first()
+                                               + QStringLiteral("/AdGuardHome_linux_amd64.tar.gz"));
+        QVERIFY(result->text().contains(savedPath));
+        QVERIFY(QFileInfo::exists(savedPath));
+    }
+    QFile retained(savedPath);
+    QVERIFY(retained.open(QIODevice::ReadOnly));
+    QCOMPARE(retained.readAll(), network.archive);
+    network.archive.replace(0, 8, QByteArray("invalid!"));
+    {
+        ReleaseCard card(QStringLiteral("AdGuard Home releases"),
+                         QUrl(QStringLiteral("https://api.github.com/test")),
+                         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"),
+                         nullptr, &network);
+        auto *check = card.findChildren<QPushButton *>().at(0);
+        auto *download = card.findChildren<QPushButton *>().at(1);
+        QLabel *result = nullptr;
+        for (auto *label : card.findChildren<QLabel *>()) {
+            if (label->accessibleName() == QStringLiteral("Latest release result"))
+                result = label;
+        }
+        QVERIFY(result);
+        check->click();
+        QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+        QTimer::singleShot(0, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        download->click();
+        QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 15000);
+        QVERIFY(result->text().contains(QStringLiteral("signature verification failed")));
+    }
+    QCOMPARE(QDir(home.path()).entryList({QStringLiteral("dns-control-download-*")},
+                                        QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
+    QVERIFY(QFileInfo::exists(savedPath));
+    QVERIFY(qputenv("HOME", home.filePath(QStringLiteral("missing-home")).toUtf8()));
+    {
+        ReleaseCard card(QStringLiteral("AdGuard Home releases"),
+                         QUrl(QStringLiteral("https://api.github.com/test")),
+                         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"),
+                         nullptr, &network);
+        auto *check = card.findChildren<QPushButton *>().at(0);
+        auto *download = card.findChildren<QPushButton *>().at(1);
+        QLabel *result = nullptr;
+        for (auto *label : card.findChildren<QLabel *>()) {
+            if (label->accessibleName() == QStringLiteral("Latest release result"))
+                result = label;
+        }
+        QVERIFY(result);
+        check->click();
+        QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+        QTimer::singleShot(0, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        download->click();
+        QVERIFY(result->text().contains(QStringLiteral("Could not create a private download folder")));
+        QVERIFY(download->isEnabled());
+    }
 }
 
 void UiTest::localVersionChecks()

@@ -4,6 +4,7 @@
 #include <QUrl>
 #include <QTemporaryDir>
 #include <QByteArray>
+#include <memory>
 
 #include "servicebackend.h"
 
@@ -19,7 +20,7 @@ class ReleaseCard : public QGroupBox
 
 public:
     ReleaseCard(const QString &name, const QUrl &apiUrl, const QString &source,
-                QWidget *parent = nullptr);
+                QWidget *parent = nullptr, QNetworkAccessManager *network = nullptr);
     void setLocalVersion(const QString &version);
     void setBackend(const ServiceBackend &backend);
 
@@ -45,7 +46,7 @@ private:
     QString m_assetDigest;
     QString m_signatureUrl;
     QString m_signatureName;
-    QTemporaryDir m_temp;
+    std::unique_ptr<QTemporaryDir> m_temp;
     QString m_tempArchive;
     QString m_tempSignature;
     QString m_archiveDigest;

@@ -51,13 +51,13 @@ int compareStableVersions(const QString &left, const QString &right, bool &compa
 }
 }
 
-ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString &source, QWidget *parent)
+ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString &source,
+                         QWidget *parent, QNetworkAccessManager *network)
     : QGroupBox(name, parent), m_apiUrl(apiUrl), m_result(new QLabel(tr("Not checked."), this)),
       m_button(new QPushButton(tr("Check latest release online"), this)),
       m_download(new QPushButton(tr("Download and verify release"), this)),
       m_update(new QPushButton(tr("Install verified download…"), this)),
-      m_network(new QNetworkAccessManager(this)),
-      m_temp(QDir::tempPath() + QStringLiteral("/dns-control-update-XXXXXX")),
+      m_network(network ? network : new QNetworkAccessManager(this)),
       m_backend(detectServiceBackend()),
       m_dnscrypt(name.contains(QStringLiteral("dnscrypt"), Qt::CaseInsensitive))
 {
@@ -290,7 +290,7 @@ void ReleaseCard::check()
 
 void ReleaseCard::download()
 {
-    if (m_assetUrl.isEmpty() || m_tempArchive.isEmpty() && !m_temp.isValid())
+    if (m_assetUrl.isEmpty())
         return;
     static const QRegularExpression safeName(QStringLiteral("\\A[A-Za-z0-9_.+-]+\\z"));
     if (!safeName.match(m_assetName).hasMatch()) {
@@ -301,20 +301,31 @@ void ReleaseCard::download()
                               tr("Download %1 (%2) for the detected system architecture %3 "
                                  "from the project's official GitHub release?\n\n"
                                  "The archive and any required verification file will be downloaded "
-                                 "to a temporary directory. No service is installed without a separate confirmation.")
-                                  .arg(m_assetName, m_latestVersion, QSysInfo::currentCpuArchitecture()),
+                                 "to a private folder under %4. Verified downloads remain there after "
+                                 "the panel closes. No service is installed without a separate confirmation.")
+                                  .arg(m_assetName, m_latestVersion, QSysInfo::currentCpuArchitecture(),
+                                       QDir::homePath()),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes)
         return;
+    m_downloadReady = false;
+    m_update->setEnabled(false);
+    m_tempArchive.clear();
+    m_archiveDigest.clear();
+    m_temp = std::make_unique<QTemporaryDir>(
+        QDir(QDir::homePath()).filePath(QStringLiteral("dns-control-download-XXXXXX")));
+    if (!m_temp->isValid()) {
+        m_result->setText(tr("Could not create a private download folder in %1. Check permissions and disk space.")
+                              .arg(QDir::homePath()));
+        return;
+    }
     m_button->setEnabled(false);
     m_download->setEnabled(false);
     m_update->setEnabled(false);
-    m_downloadReady = false;
-    m_archiveDigest.clear();
     m_downloadingSignature = false;
     m_redirects = 0;
     m_downloadData.clear();
-    m_tempArchive = m_temp.filePath(m_assetName);
+    m_tempArchive = m_temp->filePath(m_assetName);
     m_tempSignature.clear();
     m_result->setText(tr("Downloading the selected official release asset…"));
     downloadUrl(QUrl::fromUserInput(m_assetUrl));
@@ -417,10 +428,11 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
             return;
         }
         m_downloadReady = true;
+        m_temp->setAutoRemove(false);
         m_update->setEnabled(m_backend.init != InitSystem::Unknown);
         m_result->setText(tr("Verified download: %1\nSHA-256: %2\nDNSCrypt signature verified "
                              "for this downloaded snapshot.")
-                              .arg(m_assetName, sha));
+                              .arg(m_tempArchive, sha));
         reply->deleteLater();
         return;
     }
@@ -475,10 +487,11 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         return;
     }
     m_downloadReady = true;
+    m_temp->setAutoRemove(false);
     m_update->setEnabled(m_backend.init != InitSystem::Unknown);
     m_result->setText(tr("Verified download: %1\nSHA-256: %2\nAdGuard executable signature verified "
                          "for this downloaded snapshot.")
-                          .arg(m_assetName, sha));
+                          .arg(m_tempArchive, sha));
     reply->deleteLater();
 }
 
@@ -504,7 +517,9 @@ void ReleaseCard::update()
                         tr("Install %1 as %2 from the verified official download:\n%3\n\n"
                            "This preview refuses to overwrite an existing executable, backup, or common "
                            "service definition, so updating an existing installation is not supported. "
+                           "Update an installed AdGuard Home using AdGuard Home itself. "
                            "For a new installation, configuration files are preserved and the helper "
+                           "creates /opt if it is missing. It "
                            "checks selected prerequisites, but cannot detect every existing installation "
                            "or guarantee port availability. dnscrypt-proxy "
                            "requires an existing root-owned configuration. "
@@ -540,18 +555,18 @@ void ReleaseCard::update()
             m_result->setText(tr("Verified files were installed. The installer did not replace existing "
                                  "configuration, but the service may modify it when started."));
         } else if (status == QProcess::NormalExit && code == 65) {
-            m_result->setText(tr("Update stopped before changing system files: the archive could not be "
+            m_result->setText(tr("Installation stopped before changing system files: the archive could not be "
                                  "read, did not match the verified SHA-256, or was invalid. "
                                  "Download and verify it again."));
         } else if (status == QProcess::NormalExit && code == 78) {
-            m_result->setText(tr("Update stopped: required system "
+            m_result->setText(tr("Installation stopped: required system "
                                  "directories must exist, be root-owned, not be symbolic links, "
                                  "and not be group- or world-writable."));
         } else if (status == QProcess::NormalExit && code == 69) {
-            m_result->setText(tr("Update stopped before changing system files: required "
+            m_result->setText(tr("Installation stopped before changing system files: required "
                                  "service-manager tools were not found or are not executable."));
         } else if (status == QProcess::NormalExit && code == 80) {
-            m_result->setText(tr("Update stopped before changing system files: provide a "
+            m_result->setText(tr("Installation stopped before changing system files: provide a "
                                  "root-owned, non-group/world-writable regular configuration at "
                                  "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Review its settings, "
                                  "including any plaintext bootstrap or fallback, before retrying."));
@@ -559,6 +574,7 @@ void ReleaseCard::update()
             m_result->setText(tr("Installation stopped before changing system files: an executable, "
                                  "backup, or service definition already exists at a checked path. "
                                  "This preview cannot safely update or take over an existing installation. "
+                                 "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
@@ -571,7 +587,7 @@ void ReleaseCard::update()
                 : tr("Installation did not start: the control panel could not safely lock "
                      "/run/dns-control-panel.lock. Check /run and the lock file with an administrator."));
         } else {
-            m_result->setText(tr("The update was cancelled or failed. System files or service state may "
+            m_result->setText(tr("The installation was cancelled or failed. System files or service state may "
                                  "already have changed. Review the service manager and installation."));
         }
         m_download->setEnabled(true);

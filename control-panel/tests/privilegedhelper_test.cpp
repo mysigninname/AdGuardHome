@@ -24,12 +24,79 @@ private slots:
     void uninstallFailuresPreserveRemainingFiles();
     void archiveSnapshot();
     void installPreflight();
+    void installCreatesMissingOpt();
     void installCollisions();
     void nonSystemdPrerequisites();
     void ownedUninstall();
     void ownedUninstallNonSystemd();
     void operationLock();
 };
+
+void PrivilegedHelperTest::installCreatesMissingOpt()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, and systemctl are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("input.tar.gz"));
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QFile input(archive);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    const QString helper = QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; test ! -e /opt; "
+        "ln -s /tmp /opt; set +e; \"$1\" install systemd AdGuardHome /input.tar.gz \"$2\"; "
+        "code=$?; set -e; test \"$code\" -eq 78; test -L /opt; rm /opt; "
+        "mkdir -m 777 /opt; chmod 777 /opt; "
+        "set +e; \"$1\" install systemd AdGuardHome /input.tar.gz \"$2\"; "
+        "code=$?; set -e; test \"$code\" -eq 78; test ! -e /opt/AdGuardHome; rmdir /opt; "
+        "\"$1\" install systemd AdGuardHome /input.tar.gz \"$2\"; "
+        "test -f /opt/AdGuardHome/AdGuardHome; "
+        "test \"$(stat -c '%u %a' /opt)\" = '0 755'; "
+        "set +e; \"$1\" install systemd AdGuardHome /input.tar.gz \"$2\"; "
+        "code=$?; set -e; test \"$code\" -eq 81");
+    QStringList arguments{QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/"),
+                         QStringLiteral("--ro-bind"), QStringLiteral("/usr"), QStringLiteral("/usr"),
+                         QStringLiteral("--symlink"), QStringLiteral("usr/lib"), QStringLiteral("/lib"),
+                         QStringLiteral("--symlink"), QStringLiteral("usr/lib64"), QStringLiteral("/lib64"),
+                         QStringLiteral("--symlink"), QStringLiteral("usr/bin"), QStringLiteral("/bin"),
+                         QStringLiteral("--dir"), QStringLiteral("/etc/systemd/system"),
+                         QStringLiteral("--dir"), QStringLiteral("/etc/init.d"),
+                         QStringLiteral("--dir"), QStringLiteral("/run"),
+                         QStringLiteral("--dir"), QStringLiteral("/tmp"),
+                         QStringLiteral("--ro-bind"), directory.path(), directory.path(),
+                         QStringLiteral("--ro-bind"), QCoreApplication::applicationDirPath(),
+                         QCoreApplication::applicationDirPath(),
+                         QStringLiteral("--ro-bind"), archive, QStringLiteral("/input.tar.gz"),
+                         QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                         QStringLiteral("/usr/bin/systemctl")};
+    for (const QString &libraryPath : qEnvironmentVariable("LD_LIBRARY_PATH").split(
+             QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        if (QDir::isAbsolutePath(libraryPath) && QDir(libraryPath).exists())
+            arguments << QStringLiteral("--ro-bind") << libraryPath << libraryPath;
+    }
+    arguments << QStringLiteral("--") << QStringLiteral("/bin/sh") << QStringLiteral("-c")
+              << script << QStringLiteral("sh") << helper << digest;
+    QProcess process;
+    process.start(bwrap, arguments);
+    QVERIFY2(process.waitForFinished(10000), "Isolated installation did not finish.");
+    const QByteArray output = process.readAllStandardError();
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             output.constData());
+}
 
 void PrivilegedHelperTest::rejectsInvalidProtocol()
 {

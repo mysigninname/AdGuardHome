@@ -316,8 +316,14 @@ signature must verify. For AdGuard Home, GitHub's asset digest is checked when
 supplied and the executable signature inside the archive must verify against
 the pinned public key.
 
-Downloaded files are stored in a temporary directory and deleted when the
-control panel exits or the card is destroyed. Users must confirm installation.
+Verified downloads are retained in a private `dns-control-download-*` folder
+under the control panel's home directory (the AppImage's adjacent `.home`
+directory when in use). Their full paths are displayed after verification.
+Incomplete or unverified downloads are removed when the card is destroyed or
+another download begins. Users must confirm installation.
+The installer refuses to replace an executable, backup, or service definition
+at its checked paths. Update an installed AdGuard Home through AdGuard Home
+itself. The checks cannot detect every possible existing installation.
 The verified-download action uses the same privileged installer as offline
 installation. It refuses existing installations at the checked paths, so it
 cannot currently update or reinstall them. For a new installation it enables
