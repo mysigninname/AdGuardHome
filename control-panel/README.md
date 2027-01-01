@@ -51,9 +51,9 @@ Each service card has a service indicator: flashing green for running, static
 red for stopped, failed, or not installed, and grey for unknown status or a
 status check in progress. Text labels identify the state without relying on colour.
 
-On the AdGuard Home tab, **Install AdGuard Home** separates offline installation
-from a local archive and online installation from an official release. Choose
-either path, follow its review steps, and confirm installation separately.
+On the AdGuard Home and dnscrypt-proxy tabs, each installation section has
+**Offline Install** and **Online Install** sub-tabs. Choose either path,
+follow its review steps, and confirm installation separately.
 Existing installations cannot be updated or replaced by this preview.
 
 Automatic detection checks the active init system and its manager. On SysVinit,

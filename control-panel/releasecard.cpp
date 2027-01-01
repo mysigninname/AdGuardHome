@@ -96,7 +96,7 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
         auto *steps = new QLabel(tr("1. Check the latest official release.\n"
                                     "2. Confirm downloading and verifying the selected archive.\n"
                                     "3. Review and confirm installation of the verified download.\n\n"
-                                    "If you download manually, use the offline installation path above."),
+                                    "If you download manually, use the Offline Install tab."),
                                  this);
         steps->setWordWrap(true);
         layout->addWidget(steps);

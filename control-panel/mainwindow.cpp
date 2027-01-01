@@ -182,9 +182,35 @@ MainWindow::MainWindow(QWidget *parent)
            "safely update or replace an existing installation, and its checks cannot detect "
            "every conflict. Back up the entire test system first."),
         installation));
-    installationLayout->addWidget(adguardArchive);
+    auto *installTabs = new QTabWidget(installation);
+    installTabs->setObjectName(QStringLiteral("adguardInstallTabs"));
+    installTabs->setAccessibleName(tr("AdGuard Home installation paths"));
+    auto *offlinePage = new QWidget(installTabs);
+    auto *offlineLayout = new QVBoxLayout(offlinePage);
+    offlineLayout->addWidget(adguardArchive);
+    offlineLayout->addStretch();
+    installTabs->addTab(offlinePage, tr("Offline Install"));
+    auto *onlinePage = new QWidget(installTabs);
+    auto *onlineLayout = new QVBoxLayout(onlinePage);
+    installTabs->addTab(onlinePage, tr("Online Install"));
+    installationLayout->addWidget(installTabs);
     adguardLayout->addWidget(installation);
-    dnscryptLayout->addWidget(dnscryptArchive);
+    auto *dnscryptInstallation = new QGroupBox(tr("Install dnscrypt-proxy"), content);
+    dnscryptInstallation->setObjectName(QStringLiteral("dnscryptInstallation"));
+    auto *dnscryptInstallationLayout = new QVBoxLayout(dnscryptInstallation);
+    auto *dnscryptInstallTabs = new QTabWidget(dnscryptInstallation);
+    dnscryptInstallTabs->setObjectName(QStringLiteral("dnscryptInstallTabs"));
+    dnscryptInstallTabs->setAccessibleName(tr("dnscrypt-proxy installation paths"));
+    auto *dnscryptOfflinePage = new QWidget(dnscryptInstallTabs);
+    auto *dnscryptOfflineLayout = new QVBoxLayout(dnscryptOfflinePage);
+    dnscryptOfflineLayout->addWidget(dnscryptArchive);
+    dnscryptOfflineLayout->addStretch();
+    dnscryptInstallTabs->addTab(dnscryptOfflinePage, tr("Offline Install"));
+    auto *dnscryptOnlinePage = new QWidget(dnscryptInstallTabs);
+    auto *dnscryptOnlineLayout = new QVBoxLayout(dnscryptOnlinePage);
+    dnscryptInstallTabs->addTab(dnscryptOnlinePage, tr("Online Install"));
+    dnscryptInstallationLayout->addWidget(dnscryptInstallTabs);
+    dnscryptLayout->addWidget(dnscryptInstallation);
     dnscryptLayout->addWidget(new ConfigCheckCard(content));
     integrationLayout->addWidget(new IntegrationCard(content));
     auto *editDraft = new QPushButton(tr("Edit dnscrypt-proxy configuration draft…"), content);
@@ -199,7 +225,8 @@ MainWindow::MainWindow(QWidget *parent)
         QUrl(QStringLiteral("https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest")),
         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"), content);
     connect(adguardVersion, &VersionCard::versionChanged, adguardRelease, &ReleaseCard::setLocalVersion);
-    installationLayout->addWidget(adguardRelease);
+    onlineLayout->addWidget(adguardRelease);
+    onlineLayout->addStretch();
     adguardLayout->addWidget(adguardVersion);
     auto *dnscryptVersion = new VersionCard(tr("dnscrypt-proxy local version"), ServiceId::DnscryptProxy, content);
     auto *dnscryptRelease = new ReleaseCard(tr("dnscrypt-proxy releases"),
@@ -207,7 +234,8 @@ MainWindow::MainWindow(QWidget *parent)
         QStringLiteral("https://github.com/DNSCrypt/dnscrypt-proxy/releases"), content);
     connect(dnscryptVersion, &VersionCard::versionChanged, dnscryptRelease, &ReleaseCard::setLocalVersion);
     dnscryptLayout->addWidget(dnscryptVersion);
-    dnscryptLayout->addWidget(dnscryptRelease);
+    dnscryptOnlineLayout->addWidget(dnscryptRelease);
+    dnscryptOnlineLayout->addStretch();
     connect(manager, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [manager, adguardRelease, dnscryptRelease, detectedBackend](int index) {
         if (manager->currentIndex() != index)
