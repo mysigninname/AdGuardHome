@@ -1,0 +1,179 @@
+cmake_minimum_required(VERSION 3.17)
+project(dns_control_panel VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network)
+find_package(LibArchive REQUIRED)
+find_package(ZLIB REQUIRED)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+qt_add_executable(dns-control-panel
+    main.cpp
+    mainwindow.cpp
+    mainwindow.h
+    integrationcard.cpp
+    integrationcard.h
+    archivecard.cpp
+    archivecard.h
+    configcheckcard.cpp
+    configcheckcard.h
+    configdraftdialog.cpp
+    configdraftdialog.h
+    configdraftio.cpp
+    configdraftio.h
+    portcheck.cpp
+    portcheck.h
+    portcheckcard.cpp
+    portcheckcard.h
+    releasecard.cpp
+    releasecard.h
+    signatureverify.cpp
+    signatureverify.h
+    trustedkeys.qrc
+    versioncard.cpp
+    versioncard.h
+    servicecard.cpp
+    servicecard.h
+    servicebackend.cpp
+    servicebackend.h
+    servicestatus.cpp
+    servicestatus.h
+)
+target_link_libraries(dns-control-panel PRIVATE Qt6::Widgets Qt6::Network LibArchive::LibArchive)
+
+qt_add_executable(dns-archive-inspector
+    archiveinspector_main.cpp
+    archiveinspect.cpp
+    archiveinspect.h
+    signatureverify.cpp
+    signatureverify.h
+    trustedkeys.qrc
+    servicebackend.h
+    servicestatus.h
+)
+target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArchive ZLIB::ZLIB)
+
+add_executable(dns-config-sandbox configcheck_sandbox.cpp)
+
+add_executable(dns-control-helper dnscontrolhelper.cpp)
+target_link_libraries(dns-control-helper PRIVATE LibArchive::LibArchive)
+install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
+install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
+
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
+    find_program(SH_EXECUTABLE sh)
+    if(SH_EXECUTABLE)
+        add_test(NAME apprun-script COMMAND ${SH_EXECUTABLE} -n
+            ${CMAKE_CURRENT_SOURCE_DIR}/packaging/AppRun)
+        add_test(NAME appimage-build-script COMMAND ${SH_EXECUTABLE} -n
+            ${CMAKE_CURRENT_SOURCE_DIR}/packaging/build-appimage.sh)
+    endif()
+    qt_add_executable(service-status-test
+        servicestatus.cpp
+        servicestatus.h
+        tests/servicestatus_test.cpp
+    )
+    target_include_directories(service-status-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(service-status-test PRIVATE Qt6::Test)
+    add_test(NAME service-status COMMAND service-status-test)
+
+    qt_add_executable(service-backend-test
+        servicebackend.cpp
+        servicebackend.h
+        servicestatus.cpp
+        servicestatus.h
+        tests/servicebackend_test.cpp
+    )
+    target_include_directories(service-backend-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(service-backend-test PRIVATE Qt6::Test)
+    add_test(NAME service-backend COMMAND service-backend-test)
+
+    qt_add_executable(port-check-test
+        portcheck.cpp
+        portcheck.h
+        tests/portcheck_test.cpp
+    )
+    target_include_directories(port-check-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(port-check-test PRIVATE Qt6::Test Qt6::Network)
+    add_test(NAME port-check COMMAND port-check-test)
+
+    qt_add_executable(config-draft-io-test
+        configdraftio.cpp
+        configdraftio.h
+        tests/configdraftio_test.cpp
+    )
+    target_include_directories(config-draft-io-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(config-draft-io-test PRIVATE Qt6::Test)
+    add_test(NAME config-draft-io COMMAND config-draft-io-test)
+
+    qt_add_executable(archive-inspection-test
+        archiveinspect.cpp
+        archiveinspect.h
+        tests/archiveinspect_test.cpp
+    )
+    target_include_directories(archive-inspection-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(archive-inspection-test PRIVATE Qt6::Test LibArchive::LibArchive ZLIB::ZLIB)
+    add_dependencies(archive-inspection-test dns-archive-inspector)
+    add_test(NAME archive-inspection COMMAND archive-inspection-test)
+
+    qt_add_executable(privileged-helper-test
+        tests/privilegedhelper_test.cpp
+    )
+    target_include_directories(privileged-helper-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(privileged-helper-test PRIVATE Qt6::Test)
+    add_dependencies(privileged-helper-test dns-control-helper)
+    add_test(NAME privileged-helper COMMAND privileged-helper-test)
+
+    qt_add_executable(signature-verification-test
+        signatureverify.cpp
+        signatureverify.h
+        trustedkeys.qrc
+        tests/signatureverify_test.cpp
+    )
+    target_include_directories(signature-verification-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(signature-verification-test PRIVATE Qt6::Test LibArchive::LibArchive)
+    add_test(NAME signature-verification COMMAND signature-verification-test)
+
+    qt_add_executable(control-panel-ui-test
+        mainwindow.cpp
+        mainwindow.h
+        integrationcard.cpp
+        integrationcard.h
+        archivecard.cpp
+        archivecard.h
+        configcheckcard.cpp
+        configcheckcard.h
+        configdraftdialog.cpp
+        configdraftdialog.h
+        configdraftio.cpp
+        configdraftio.h
+        portcheck.cpp
+        portcheck.h
+        portcheckcard.cpp
+        portcheckcard.h
+        releasecard.cpp
+        releasecard.h
+        signatureverify.cpp
+        signatureverify.h
+        trustedkeys.qrc
+        versioncard.cpp
+        versioncard.h
+        servicecard.cpp
+        servicecard.h
+        servicebackend.cpp
+        servicebackend.h
+        servicestatus.cpp
+        servicestatus.h
+        tests/ui_test.cpp
+    )
+    target_include_directories(control-panel-ui-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(control-panel-ui-test PRIVATE Qt6::Widgets Qt6::Network Qt6::Test LibArchive::LibArchive)
+    add_dependencies(control-panel-ui-test dns-archive-inspector dns-config-sandbox)
+    add_test(NAME control-panel-ui COMMAND control-panel-ui-test)
+    set_tests_properties(control-panel-ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

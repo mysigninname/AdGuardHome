@@ -1,0 +1,320 @@
+#include "mainwindow.h"
+#include "archivecard.h"
+#include "configcheckcard.h"
+#include "configdraftdialog.h"
+#include "integrationcard.h"
+#include "portcheckcard.h"
+#include "releasecard.h"
+#include "servicecard.h"
+#include "versioncard.h"
+
+#include <QApplication>
+#include <QComboBox>
+#include <QDesktopServices>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+
+MainWindow::MainWindow(QWidget *parent)
+    : QMainWindow(parent), m_systemPalette(QApplication::palette()), m_address(new QLineEdit(this)),
+      m_connectionStatus(new QLabel(tr("Connection not checked."), this)),
+      m_checkConnection(new QPushButton(tr("Check connection"), this)),
+      m_network(new QNetworkAccessManager(this))
+{
+    m_network->setProxy(QNetworkProxy::NoProxy);
+    setWindowTitle(tr("DNS Control Panel"));
+    resize(720, 600);
+    auto *content = new QWidget(this);
+    auto *layout = new QVBoxLayout(content);
+
+    auto *intro = new QLabel(tr("Manage existing system services independently. "
+                                "This preview does not install or configure either service."), content);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
+    auto *manager = new QComboBox(content);
+    manager->addItems({tr("Automatic detection"), tr("systemd (manual)"),
+                       tr("SysVinit (manual)"), tr("OpenRC (manual)")});
+    manager->setAccessibleName(tr("Service manager"));
+    auto *managerLayout = new QFormLayout;
+    managerLayout->addRow(tr("Service &manager:"), manager);
+    layout->addLayout(managerLayout);
+    const auto detectedBackend = detectServiceBackend();
+    switch (detectedBackend.init) {
+    case InitSystem::Systemd: manager->setItemText(0, tr("Automatic: systemd")); break;
+    case InitSystem::SysVinit: manager->setItemText(0, tr("Automatic: SysVinit")); break;
+    case InitSystem::OpenRC: manager->setItemText(0, tr("Automatic: OpenRC")); break;
+    case InitSystem::Unknown: manager->setItemText(0, tr("Automatic: unavailable")); break;
+    }
+    auto *adguard = new ServiceCard(tr("AdGuard Home"), ServiceId::AdGuardHome, detectedBackend, content);
+    auto *dnscrypt = new ServiceCard(tr("dnscrypt-proxy"), ServiceId::DnscryptProxy, detectedBackend, content);
+    layout->addWidget(adguard);
+    layout->addWidget(dnscrypt);
+    layout->addWidget(new PortCheckCard(content));
+    auto *adguardArchive = new ArchiveCard(tr("AdGuard Home local archive"), ServiceId::AdGuardHome, content);
+    auto *dnscryptArchive = new ArchiveCard(tr("dnscrypt-proxy local archive"), ServiceId::DnscryptProxy, content);
+    adguardArchive->setBackend(detectedBackend);
+    dnscryptArchive->setBackend(detectedBackend);
+    connect(manager, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, manager, adguard, dnscrypt, adguardArchive, dnscryptArchive, detectedBackend,
+             previous = 0](int index) mutable {
+        const auto restoreSelection = [manager, previous] {
+            const QSignalBlocker blocker(manager);
+            manager->setCurrentIndex(previous);
+        };
+        if (adguard->isBusy() || dnscrypt->isBusy()) {
+            restoreSelection();
+            QMessageBox::information(this, tr("Service manager busy"),
+                                     tr("Wait for the current service check or action to finish, then try again."));
+            return;
+        }
+        ServiceBackend backend = detectedBackend;
+        if (index != 0) {
+            const InitSystem selected = index == 1 ? InitSystem::Systemd
+                                        : index == 2 ? InitSystem::SysVinit : InitSystem::OpenRC;
+            backend = backendForInitSystem(selected);
+            if (backend.init == InitSystem::Unknown) {
+                restoreSelection();
+                QMessageBox::warning(this, tr("Service manager unavailable"),
+                                     tr("The selected service manager's executable was not found."));
+                return;
+            }
+            if (QMessageBox::question(this, tr("Confirm service manager"),
+                                      tr("Use %1 without automatic verification for this session?\n\n"
+                                         "Only continue if you know this is the active service manager. "
+                                         "Selecting the wrong one can produce misleading status or affect "
+                                         "the wrong services.").arg(manager->currentText()),
+                                      QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+                != QMessageBox::Yes) {
+                restoreSelection();
+                return;
+            }
+        }
+        if (adguard->isBusy() || dnscrypt->isBusy()) {
+            restoreSelection();
+            QMessageBox::information(this, tr("Service manager busy"),
+                                     tr("Wait for the current service check or action to finish, then try again."));
+            return;
+        }
+        adguard->setBackend(backend);
+        dnscrypt->setBackend(backend);
+        adguardArchive->setBackend(backend);
+        dnscryptArchive->setBackend(backend);
+        previous = index;
+    });
+
+    auto *archiveIntro = new QLabel(tr("Offline archive inspection and local installation: signature support "
+                                       "is limited. Review the planned system changes before proceeding."),
+                                    content);
+    archiveIntro->setWordWrap(true);
+    layout->addWidget(archiveIntro);
+    layout->addWidget(adguardArchive);
+    layout->addWidget(dnscryptArchive);
+    layout->addWidget(new ConfigCheckCard(content));
+    layout->addWidget(new IntegrationCard(content));
+    auto *editDraft = new QPushButton(tr("Edit dnscrypt-proxy configuration draft…"), content);
+    connect(editDraft, &QPushButton::clicked, this, [this] {
+        ConfigDraftDialog dialog(this);
+        dialog.exec();
+    });
+    layout->addWidget(editDraft);
+
+    auto *adguardVersion = new VersionCard(tr("AdGuard Home local version"), ServiceId::AdGuardHome, content);
+    auto *adguardRelease = new ReleaseCard(tr("AdGuard Home releases"),
+        QUrl(QStringLiteral("https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest")),
+        QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"), content);
+    connect(adguardVersion, &VersionCard::versionChanged, adguardRelease, &ReleaseCard::setLocalVersion);
+    layout->addWidget(adguardVersion);
+    layout->addWidget(adguardRelease);
+    auto *dnscryptVersion = new VersionCard(tr("dnscrypt-proxy local version"), ServiceId::DnscryptProxy, content);
+    auto *dnscryptRelease = new ReleaseCard(tr("dnscrypt-proxy releases"),
+        QUrl(QStringLiteral("https://api.github.com/repos/DNSCrypt/dnscrypt-proxy/releases/latest")),
+        QStringLiteral("https://github.com/DNSCrypt/dnscrypt-proxy/releases"), content);
+    connect(dnscryptVersion, &VersionCard::versionChanged, dnscryptRelease, &ReleaseCard::setLocalVersion);
+    layout->addWidget(dnscryptVersion);
+    layout->addWidget(dnscryptRelease);
+    connect(manager, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [manager, adguardRelease, dnscryptRelease, detectedBackend](int index) {
+        ServiceBackend backend = detectedBackend;
+        if (index == 1)
+            backend = backendForInitSystem(InitSystem::Systemd);
+        else if (index == 2)
+            backend = backendForInitSystem(InitSystem::SysVinit);
+        else if (index == 3)
+            backend = backendForInitSystem(InitSystem::OpenRC);
+        adguardRelease->setBackend(backend);
+        dnscryptRelease->setBackend(backend);
+    });
+
+    auto *webGroup = new QGroupBox(tr("AdGuard Home web interface"), content);
+    auto *webLayout = new QFormLayout(webGroup);
+    QSettings settings;
+    m_address->setText(settings.value(QStringLiteral("adguard/address"),
+                                      QStringLiteral("http://127.0.0.1:3000")).toString());
+    m_address->setClearButtonEnabled(true);
+    m_address->setAccessibleName(tr("AdGuard Home interface address"));
+    connect(m_address, &QLineEdit::textChanged, this, [this] {
+        m_connectionStatus->setText(tr("Connection not checked for this address."));
+    });
+    webLayout->addRow(tr("&Address:"), m_address);
+    auto *open = new QPushButton(tr("Open web interface"), webGroup);
+    connect(open, &QPushButton::clicked, this, &MainWindow::openAdGuard);
+    webLayout->addRow(open);
+    connect(m_checkConnection, &QPushButton::clicked, this, &MainWindow::checkAdGuard);
+    webLayout->addRow(m_checkConnection);
+    m_connectionStatus->setAccessibleName(tr("Connection status"));
+    m_connectionStatus->setWordWrap(true);
+    webLayout->addRow(m_connectionStatus);
+    auto *help = new QLabel(tr("The initial setup usually uses port 3000. After setup, "
+                               "use the address and port configured in AdGuard Home. "
+                               "The interface may be unavailable while the service is stopped."), webGroup);
+    help->setWordWrap(true);
+    webLayout->addRow(help);
+    layout->addWidget(webGroup);
+
+    auto *appearance = new QComboBox(content);
+    appearance->addItems({tr("System"), tr("Light"), tr("Dark")});
+    appearance->setAccessibleName(tr("Appearance"));
+    auto *appearanceLayout = new QFormLayout;
+    appearanceLayout->addRow(tr("A&ppearance:"), appearance);
+    layout->addLayout(appearanceLayout);
+    layout->addStretch();
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(content);
+    setCentralWidget(scroll);
+
+    int savedAppearance = settings.value(QStringLiteral("appearance"), 0).toInt();
+    if (savedAppearance < 0 || savedAppearance > 2)
+        savedAppearance = 0;
+    appearance->setCurrentIndex(savedAppearance);
+    applyAppearance(savedAppearance);
+    connect(appearance, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int index) {
+        QSettings().setValue(QStringLiteral("appearance"), index);
+        applyAppearance(index);
+    });
+}
+
+void MainWindow::applyAppearance(int index)
+{
+    if (index == 0) {
+        QApplication::setPalette(m_systemPalette);
+        return;
+    }
+    QPalette palette;
+    const bool dark = index == 2;
+    const QColor background(dark ? "#0d1117" : "#ffffff");
+    const QColor surface(dark ? "#161b22" : "#f6f8fa");
+    const QColor text(dark ? "#f0f6fc" : "#1f2328");
+    const QColor disabled(dark ? "#8b949e" : "#656d76");
+    const QColor accent(dark ? "#58a6ff" : "#0969da");
+    palette.setColor(QPalette::Window, surface);
+    palette.setColor(QPalette::WindowText, text);
+    palette.setColor(QPalette::Base, background);
+    palette.setColor(QPalette::AlternateBase, surface);
+    palette.setColor(QPalette::Text, text);
+    palette.setColor(QPalette::Button, surface);
+    palette.setColor(QPalette::ButtonText, text);
+    palette.setColor(QPalette::Highlight, accent);
+    palette.setColor(QPalette::HighlightedText, dark ? QColor("#0d1117") : QColor("#ffffff"));
+    palette.setColor(QPalette::Link, accent);
+    palette.setColor(QPalette::Disabled, QPalette::Text, disabled);
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
+    QApplication::setPalette(palette);
+}
+
+void MainWindow::openAdGuard()
+{
+    const QUrl url = adGuardAddress();
+    if (url.isEmpty()) {
+        QMessageBox::warning(this, tr("Invalid address"),
+                             tr("Enter an HTTP or HTTPS address without credentials, a query, or a fragment, "
+                                "for example http://127.0.0.1:3000."));
+        return;
+    }
+    QSettings().setValue(QStringLiteral("adguard/address"), url.toString());
+    if (!QDesktopServices::openUrl(url)) {
+        QMessageBox::warning(this, tr("Could not open browser"),
+                             tr("Open the address in a browser manually and check that "
+                                "AdGuard Home is running."));
+    }
+}
+
+QUrl MainWindow::adGuardAddress() const
+{
+    const QUrl url = QUrl::fromUserInput(m_address->text().trimmed());
+    if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
+        || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        return {};
+    return url;
+}
+
+void MainWindow::checkAdGuard()
+{
+    QUrl url = adGuardAddress();
+    if (url.isEmpty()) {
+        m_connectionStatus->setText(tr("Invalid address. Enter an HTTP or HTTPS address without "
+                                       "credentials, a query, or a fragment."));
+        return;
+    }
+
+    QSettings().setValue(QStringLiteral("adguard/address"), url.toString());
+    QString path = url.path();
+    if (!path.endsWith(QLatin1Char('/')))
+        path.append(QLatin1Char('/'));
+    url.setPath(path + QStringLiteral("control/status"));
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    request.setRawHeader("Accept", "application/json");
+
+    m_address->setEnabled(false);
+    m_checkConnection->setEnabled(false);
+    m_connectionStatus->setText(tr("Checking connection…"));
+    auto *reply = m_network->get(request);
+    auto *timeout = new QTimer(reply);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > 65536)
+            reply->abort();
+        else
+            reply->readAll();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() == QNetworkReply::NoError && status >= 200 && status < 300) {
+            m_connectionStatus->setText(tr("The web interface responded. Open it to manage AdGuard Home."));
+        } else if (status == 401 || status == 403) {
+            m_connectionStatus->setText(tr("The interface requires authorization. Open it in your browser to sign in."));
+        } else if (status == 404) {
+            m_connectionStatus->setText(tr("The status endpoint was not found. Check the address and port; "
+                                           "initial setup may not be complete."));
+        } else if (status >= 300 && status < 400) {
+            m_connectionStatus->setText(tr("The interface redirected the request. Redirects are not followed; "
+                                           "check the configured address."));
+        } else {
+            m_connectionStatus->setText(tr("Could not check the interface. Check that the service is running, "
+                                           "the address is correct, and HTTPS certificates are trusted."));
+        }
+        m_address->setEnabled(true);
+        m_checkConnection->setEnabled(true);
+        reply->deleteLater();
+    });
+    timeout->start(5000);
+}

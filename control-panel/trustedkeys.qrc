@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/dns-control-panel">
+        <file>adguard-release-key.asc</file>
+    </qresource>
+</RCC>

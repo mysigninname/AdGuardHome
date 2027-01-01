@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=DNS Control Panel @VERSION@
+Comment=Manage AdGuard Home and dnscrypt-proxy
+X-AppVersion=@VERSION@
+Exec=dns-control-panel
+Icon=dns-control-panel
+Terminal=false
+Type=Application
+Categories=Network;System;
+Keywords=DNS;AdGuard;dnscrypt;

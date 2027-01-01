@@ -1,0 +1,390 @@
+# DNS Control Panel (early preview)
+
+> **Warning:** This preview is incomplete and is for disposable test systems
+> only. Do not use it to manage services on a production system. The privileged
+> installer can read a different archive from the one inspected and can
+> overwrite existing service definitions. Uninstall can remove files belonging
+> to existing installations. Integration changes have not been verified against
+> a real AdGuard Home instance and may disrupt DNS. Back up the entire test
+> system before trying system-changing actions.
+
+This is a separate Qt 6 desktop application; it does not run either DNS server.
+It can display service status and request authorization to start, stop, or
+restart existing services through systemd, SysVinit, or OpenRC. The non-systemd
+backends are experimental and have not yet been tested on those systems. It can
+also open and explicitly check a configurable AdGuard Home web interface and
+inspect local release archives, and check TCP and UDP DNS port availability.
+These operations do not require internet access when the interface is local.
+An optional online check displays the latest stable release from each project's
+official GitHub releases API. A separate offline check can run a selected
+dnscrypt-proxy executable against a configuration without applying it.
+An offline text editor can create a separate dnscrypt-proxy configuration draft.
+An optional integration card checks a loopback-only
+AdGuard Home -> dnscrypt-proxy endpoint and can apply or restore upstreams
+through the AdGuard Home API after explicit confirmation.
+
+This is **not yet a complete control panel**. Version-aware dnscrypt-proxy
+settings editing, live resolver-schema discovery, and real cross-distribution
+testing remain incomplete. Installation and configuration actions require
+explicit confirmation and never change system DNS or firewall settings silently.
+
+## Checking DNS ports
+
+Enter the numeric IP address and port each service is intended to listen on.
+The check temporarily binds TCP and UDP sockets without listening or changing
+configuration. If the port is in use, another DNS server or local resolver may
+already be using it. Choose another address or port, or stop the conflicting
+service if appropriate. Permission errors and other failures are reported as
+unknown, not as available.
+
+Checks are specific to one address family and run in the control panel's
+network namespace. IPv6 checks use IPv6-only sockets; also check IPv4 if the
+intended listener is dual-stack. A successful result is only a snapshot, not a
+reservation: another process can take the port immediately afterward. This
+preview cannot guarantee that port checks remain valid when services change.
+
+## Checking releases
+
+Choose an installed executable to check its reported version offline. After
+confirmation, the application runs that file as your user with `--version`;
+only choose a file you trust. The selected file may not be the one used by the
+running service. Output is discarded except for a recognized version string.
+
+The online check contacts GitHub only when explicitly requested and shows the
+latest stable release tag. Simple three-component stable versions are compared
+with the selected executable's reported version, with a warning that the
+service may use another executable. Pre-release or other nonstandard versions
+are not compared. The preview does not automatically identify the service
+executable.
+A release tag from the API does not verify an artifact. Offline management and
+archive inspection do not depend on this check. Redirects are not followed;
+connection, rate-limit, and unrecognized-response failures are reported without
+changing local services.
+
+## Checking dnscrypt-proxy configuration
+
+Select a trusted installed dnscrypt-proxy executable and a readable
+configuration file. After confirmation, the panel runs that version with
+`-config` and `-check`, without changing the service. It requires Bubblewrap
+at `/usr/bin/bwrap`, working unprivileged user namespaces, Linux seccomp, and
+the accompanying `dns-config-sandbox` executable. The check fails closed if
+isolation cannot be established. It uses read-only host filesystem mounts,
+an isolated network namespace, and a seccomp filter that blocks creation and
+use of network sockets. The helper is not privileged. Select only a trusted
+executable: this is not a general-purpose sandbox for untrusted programs.
+
+The selected version decides what it validates. A successful result does not
+prove that every setting is recognized, that DNS works, or that the file is
+the one used by the service. The file may change during or after the check.
+Some versions attempt to download resolver lists
+or use bootstrap resolvers during `-check`; network access is blocked, so the
+check can fail when caches or sources are unavailable even if the
+configuration would work online. If a check fails, verify the executable,
+configuration, permissions, resolver caches, and sandbox support. Program
+output is discarded because it may contain sensitive configuration values;
+diagnose separately with care. Nothing is applied, restarted, or saved by
+this check.
+
+## Reviewing optional local integration
+
+The integration card allows a numeric IPv4 or IPv6 loopback address and a local
+port. It checks TCP and UDP availability and sends a small UDP DNS query to test
+reachability. These checks do not reserve ports or change configuration. The
+separate apply and restore actions change AdGuard Home upstream settings.
+
+A DNS response proves only that a responder is reachable at the configured
+loopback address and port. It does not prove that dnscrypt-proxy is running,
+that it selected an encrypted upstream, or that AdGuard Home forwards to it.
+The setup review explains that the intended query path is client to AdGuard
+Home to dnscrypt-proxy to the selected resolver. Stopping or removing
+dnscrypt-proxy breaks the path. Do not configure an unavailable endpoint and
+do not enable plaintext fallback unless the user explicitly chooses it after
+reviewing the resulting behavior.
+
+When a health check succeeds, the card can read the AdGuard Home
+`/control/dns_config` API and replace `upstream_dns` with the loopback endpoint
+after confirmation. It saves the previous `upstream_dns` array locally and can
+restore it through the API. Authentication may be required. The card does not
+implement plaintext fallback; checking the informational fallback option does
+not enable one. Apply/restore is not authoritative until the API response is
+verified and client DNS is tested.
+
+## Service logs
+
+Each service card provides a bounded log viewer. systemd uses `journalctl`
+without elevation for the fixed service unit. OpenRC first uses `journalctl`
+with the service name, then falls back to a tail of `/var/log/messages`.
+SysVinit tails fixed `/var/log/AdGuardHome.log` or
+`/var/log/dnscrypt-proxy.log` files. The viewer is capped at 64 KiB, and logs
+may contain sensitive network or configuration information. It does not
+attempt privilege escalation for log access.
+
+## Offline local installation
+
+After a successful local archive inspection and CPU match, the archive card
+offers installation. Installation requires `pkexec` and the installed
+`dns-control-helper`; the GUI does not run a privileged installer directly.
+The helper rechecks that the selected archive is a regular file no larger than
+1 GiB, finds exactly one supported executable in the tar/tar.gz, and writes
+only that executable to `/opt/AdGuardHome` or `/opt/dnscrypt-proxy`. It creates
+a fixed systemd, SysVinit, or OpenRC service definition and enables and starts
+the service. Existing executable files are backed up; configuration directories
+and existing configuration files are not overwritten. A failed executable write
+attempts restoration.
+
+The GUI requires confirmation and explains the destination, init system,
+service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system
+DNS or firewall change. A CPU mismatch disables installation. Unverified
+archives remain clearly labeled and are never described as verified, but they
+can be declined or explicitly accepted only by the user. The helper does not
+download files, follow archive symlinks or hardlinks, or accept arbitrary
+archive entry paths or shell commands.
+
+This is a limited local installer, not a complete package manager. It has not
+been tested on real MX Linux SysVinit or OpenRC hosts and does not implement
+rollback of service definitions or a version-aware configuration editor.
+Official project archives remain subject to their own runtime dependencies.
+
+## Uninstall
+
+Each service card has an explicit uninstall action. It requests authorization
+to stop and disable the service, remove its fixed init definition and installed
+executable, and leave configuration and data in place by default. An additional
+unchecked option deletes only fixed control-panel paths:
+`/opt/AdGuardHome/conf`, `/opt/AdGuardHome/data`,
+`/opt/AdGuardHome/AdGuardHome.yaml`, `/opt/dnscrypt-proxy/dnscrypt-proxy.toml`,
+and `/opt/dnscrypt-proxy/cache`. It does not search or delete configuration
+elsewhere. The helper does not recursively follow symlinks and does not remove
+other packages or system DNS/firewall settings.
+
+The seccomp helper currently supports x86-64, x86, little-endian ARM and ARM64,
+64-bit RISC-V, little-endian PowerPC64, and s390x. Other architectures fail
+closed. Older kernels or systems that disable user namespaces or seccomp may
+not support the check.
+
+## Editing an offline configuration draft
+
+The draft editor opens a user-selected dnscrypt-proxy configuration or the
+official sample for the installed version. It is a plain-text editor, not a
+version-aware settings interface; it does not interpret settings, provide
+resolver guidance, or validate TOML. Select the appropriate official sample
+yourself and use the isolated check separately where possible. That check has
+the limitations described above.
+
+The editor displays the file contents, which may contain secrets. It does not
+log or preview the contents. Input must be a regular UTF-8 file of at most
+1 MiB without NUL bytes; final-component symbolic links are rejected. Saving
+creates a new file with owner-only permissions and never overwrites an existing
+path. It normalizes line endings and Unicode paragraph separators to LF, does
+not preserve a UTF-8 byte-order mark, and does not apply the draft, restart a
+service, or alter the original file. If the filesystem cannot provide owner-only
+permissions, no contents are written. If writing fails, an incomplete or empty
+file may remain at the chosen path. Unsaved edits are discarded only after
+confirmation. Save drafts in a trusted directory and protect them as carefully
+as the original configuration.
+
+## Verified online updates
+
+The release cards can download the recognized Linux architecture asset from
+the project's latest stable GitHub release after an explicit online check.
+The asset URL must use an approved GitHub host. Downloads are limited to 1 GiB
+and redirects are limited to five hops. For dnscrypt-proxy, GitHub's SHA-256
+asset digest is checked when supplied and the accompanying official Minisign
+signature must verify. For AdGuard Home, GitHub's asset digest is checked when
+supplied and the executable signature inside the archive must verify against
+the pinned public key.
+
+Downloaded files are stored in a temporary directory and deleted when the
+control panel exits or the card is destroyed. Users must confirm installation.
+Updating uses the same privileged local installer as offline installation:
+existing executable files are backed up and configuration files are preserved.
+The update restarts the service through the selected init system. No system DNS
+or firewall setting is changed. Network access is required only for this
+download; local status, archive inspection, and configuration management remain
+offline.
+
+The online version check and update download have not been tested against live
+release assets from both projects and do not constitute AppImage or distribution
+compatibility testing.
+
+## Local archive inspection
+
+Select an AdGuard Home or dnscrypt-proxy tar or tar.gz release archive. The
+inspector runs locally without network requests, extraction, execution of
+archive contents, or privilege elevation. It reads the archive, checks the
+gzip stream when present, looks for a uniquely named executable and a supported
+Linux ELF header, and shows its CPU type, the host CPU type, and the archive's
+SHA-256 digest. For dnscrypt-proxy it may infer a version from the filename;
+that value is not authenticated. A matching CPU type does not establish that
+the program will run (for example, ARM instruction levels and runtime
+dependencies are not checked).
+
+For dnscrypt-proxy, the inspector checks an adjacent file named exactly as the
+archive plus `.minisig`, using `/usr/bin/minisign` and the previous release
+public key pinned from the [official installation guide][dnscrypt-verification].
+This supports the legacy `.minisig` signatures, not the newer `.minisig2`
+signatures. A verified result applies only to the snapshot matching the displayed
+digest; the selected file could change afterward, and offline verification
+cannot check whether the key has since been revoked. Verification creates
+unlinked temporary snapshots of the archive and signature; they consume
+temporary disk space until inspection finishes. If the signature or Minisign
+is missing, or verification fails, the result is not verified.
+
+For AdGuard Home, the inspector checks the `AdGuardHome.sig` file alongside the
+executable inside the archive using `/usr/bin/gpgv` and a bundled public key.
+Its fingerprint, `28645AC9776EC4C00BCE2AFC0FE641E7235E2EC6`, matches the
+[official verification guidance][adguard-verification]. This verifies **only
+the executable**, not the archive or any other files in it. Older releases
+signed by another key are not supported. The check uses unlinked temporary
+snapshots of the archive, executable, signature, and public key. As above, the
+selected file may subsequently change and offline verification cannot check for
+key revocation.
+
+A calculated digest alone is not proof of origin or safety. Inspection is not
+a complete validation of every possible archive or executable. It performs no
+installation or system configuration changes. Archive and signature inputs
+must be regular files, not symbolic links. Archives are limited to 1 GiB
+compressed and expanded and 10,000 entries; signatures are limited to 64 KiB.
+Concatenated gzip streams are not supported. The inspection process has a
+two-minute time limit.
+
+[dnscrypt-verification]: https://github.com/DNSCrypt/dnscrypt-proxy/wiki/Installation#verification-of-downloaded-files
+[adguard-verification]: https://github.com/AdguardTeam/KnowledgeBaseDNS/blob/master/docs/adguard-home/running-securely.md#verify-releases
+
+## Sharun AppImage packaging
+
+The packaging script at `control-panel/packaging/build-appimage.sh` creates a
+Sharun AppDir and uses `appimagetool` to create an AppImage. It supports only
+`x86_64` and `aarch64` as a build request; this has not established runtime
+compatibility. Sharun and appimagetool are supplied by the caller and are not
+downloaded or verified by the script.
+
+```sh
+SHARUN=/path/to/sharun APPIMAGETOOL=/path/to/appimagetool \
+  control-panel/packaging/build-appimage.sh
+```
+
+The resulting image is under `dist/`. The script bundles Qt libraries and
+platform plugins found by Sharun/lib4bin, bundles desktop metadata, and creates
+an AppRun entry point. Wayland and XWayland have not been tested in this
+environment. The script does not add setuid or root behavior; normal GUI use
+remains unprivileged. Real MX Linux/SysVinit and OpenRC testing is still
+required.
+
+See `control-panel/packaging/README.md` for prerequisites and limitations.
+
+## Build and run
+
+On Linux, install a C++17 compiler, CMake, Qt 6 development files (Qt Widgets
+and Qt Network), libarchive and zlib development files, and the Qt platform
+plugin for your session. Then:
+
+```sh
+cmake -S control-panel -B build/control-panel
+cmake --build build/control-panel
+./build/control-panel/dns-control-panel
+```
+
+The `dns-archive-inspector` and `dns-config-sandbox` executables must remain
+alongside the GUI. Offline
+dnscrypt-proxy signature verification additionally requires a compatible
+Minisign executable at `/usr/bin/minisign`; AdGuard Home executable
+verification requires `/usr/bin/gpgv`.
+
+Installed builds also include `dns-control-helper` under `libexec`. Service
+status checks are unprivileged. The helper uses fixed service names and supports
+install, uninstall, start, stop, and restart requests for systemd, SysVinit,
+and OpenRC. It accepts archive paths for installation. Its SysVinit backend
+executes only regular-file init scripts under `/etc/init.d`; symlinks are
+rejected. See the warning above before authorizing any changes.
+
+Run the application as a regular user, not root. Service actions use
+`/usr/bin/pkexec` to authorize the detected service-manager command through
+polkit; a working polkit authentication agent is required. Status is checked
+without elevation. The application uses fixed names: `AdGuardHome` and
+`dnscrypt-proxy` (`.service` is appended for systemd). Installations using
+different names are not detected. SysVinit scripts must be executable and in
+`/etc/init.d`; OpenRC resolves its own service scripts.
+
+The application selects a backend using runtime markers and PID 1's process
+name, not the presence of systemd tools alone. SysVinit detection also requires
+reading a recognizable signature from the PID 1 executable; normal procfs
+permissions or a different build may prevent detection. If detection or tool
+discovery fails, actions are disabled. If you know which service manager is
+running, you can explicitly select it for the current session after confirming
+the warning; the choice is not saved. A wrong choice can produce misleading
+status or affect the wrong services. The SysVinit backend interprets status
+codes according to LSB conventions; nonconforming scripts may report misleading
+status. OpenRC nonzero status is shown as unknown because it may represent
+either a stopped service or an error. Use system tools to investigate unknown
+status.
+
+Qt selects its platform plugin from the session environment. Wayland requires
+the Qt Wayland plugin; XWayland requires an X11 plugin and an available X server.
+The system appearance is taken from Qt's palette at startup; restart the
+application to pick up later system theme changes.
+
+The application has been built and its status parser and offscreen Qt widgets
+tested on Ubuntu 24.04 x86-64 using Qt 6.4.2. This does not verify actual service
+control, a desktop display session, or an AppImage. Local archive inspection
+was also exercised with the projects' Linux x86-64 AdGuard Home v1.0.3 and
+dnscrypt-proxy 2.1.22 release archives. The dnscrypt-proxy archive signature
+was verified using Minisign 0.11, and the AdGuard Home executable signature
+using gpgv 2.4.4. This did not authenticate the remaining AdGuard Home archive
+contents.
+No other distribution, CPU
+architecture, Wayland session, or XWayland session has been verified. The
+SysVinit and OpenRC command selection and status handling have automated tests
+with simulated commands, but have not been verified on MX Linux or a running
+OpenRC system.
+
+## Requirement: support multiple init systems
+
+The finished control panel must support MX Linux running SysVinit as well as
+systems using OpenRC and systemd. The interface must keep both services
+independently manageable regardless of init system. The experimental backends also attempt installation and removal; other init
+systems are not automatically supported.
+
+Use separate systemd, SysVinit, and OpenRC service-management backends. Detect
+the active service manager, not merely the presence of
+its executables: for example, OpenRC may operate with SysVinit as PID 1, and
+systemd tools can be installed on a machine that is not running systemd. If
+detection is ambiguous or the environment cannot manage system services,
+report that clearly and disable service-changing actions rather than guessing.
+An explicit session-only user selection may override detection, after warning
+that choosing the wrong manager is unsafe.
+
+Each backend must:
+
+- Install, start, stop, restart, query, update, and remove each service using
+  the active system's supported service definitions and tools. Account for
+  distribution-specific service names and init-script locations rather than
+  assuming systemd unit names.
+- Handle unsupported or unreliable status operations as unknown, not as stopped
+  or running. Report command failures and offer actionable diagnostics.
+- Explain and obtain confirmation for service installation, boot-time enablement,
+  configuration changes, and removal. Preserve existing configuration where
+  practical and provide a recovery path.
+- Use an explicit, narrowly scoped authorization mechanism for privileged
+  operations. Keep the GUI unprivileged, restrict privileged operations to
+  approved services and actions, and do not pass arbitrary shell commands or
+  untrusted executable paths to the privileged component.
+- Provide logs where the host has an appropriate log source, and explain when
+  logs are unavailable. Avoid exposing sensitive configuration values.
+
+Test real install, status, lifecycle, update, removal, and recovery operations
+on MX Linux with SysVinit and on a supported OpenRC distribution, including
+offline use and authorization failures. Document the tested versions and
+architectures; do not claim compatibility solely from backend detection.
+
+## Recovery and privacy
+
+The integration card can change and restore AdGuard Home upstream settings, but
+its recovery has not been validated against a real instance. If the
+services have been configured to depend on one another,
+stopping either can interrupt DNS. Use your system's service manager and logs to
+diagnose failures. Service logs may contain sensitive information; review them
+before sharing. The configured web address and appearance are saved locally in
+Qt settings. The connection check sends an unauthenticated request to the
+configured address when requested, does not follow redirects, and does not
+display the response body. Do not put credentials in the web address.

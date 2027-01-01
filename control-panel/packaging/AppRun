@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+export APPDIR="$HERE"
+export SHARUN_DIR="${SHARUN_DIR:-$HERE/usr}"
+export DNS_CONTROL_PANEL_VERSION="${DNS_CONTROL_PANEL_VERSION:-@VERSION@}"
+export QT_PLUGIN_PATH="${QT_PLUGIN_PATH:-$HERE/usr/plugins}"
+export QT_QPA_PLATFORM_PLUGIN_PATH="${QT_QPA_PLATFORM_PLUGIN_PATH:-$HERE/usr/plugins/platforms}"
+
+if [ -x "$HERE/bin/dns-control-panel" ]; then
+    exec "$HERE/bin/dns-control-panel" "$@"
+fi
+exec "$HERE/usr/bin/dns-control-panel" "$@"

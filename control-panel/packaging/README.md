@@ -1,0 +1,32 @@
+# Sharun AppImage packaging
+
+The build script does not download tools or claim compatibility. It requires:
+
+- Linux `x86_64` or `aarch64`
+- CMake, Qt 6 development files, libarchive, and zlib development files
+- a preinstalled Sharun executable
+- a preinstalled `appimagetool`
+- Qt Wayland and X11 platform plugins available to the build environment
+- `rsvg-convert` for the desktop PNG icon
+- optionally, an explicit type-2 runtime via `RUNTIME_FILE`
+
+Build from the repository root:
+
+```sh
+SHARUN=/path/to/sharun APPIMAGETOOL=/path/to/appimagetool \
+  control-panel/packaging/build-appimage.sh
+```
+
+The resulting AppImage is written to
+`dist/DNS-Control-Panel-<project-version>-<architecture>.AppImage`.
+Set `DIST_DIR` to use another output directory. Each build creates a fresh
+temporary directory under `TMPDIR` (or `/tmp`); remove that directory manually
+when it is no longer needed.
+The script bundles the executables and their libraries through Sharun, copies
+desktop metadata, and creates an AppDir. It does not verify the Sharun or
+appimagetool binary supplied by the user.
+
+At runtime, `AppRun` preserves normal-user operation and chooses Qt's Wayland
+plugin when available. Qt may fall back to X11/XWayland according to the host
+session. It does not force root execution. The privileged helper remains outside
+the AppImage system install and requires an authorized system helper.

@@ -1,0 +1,292 @@
+#include "archivecard.h"
+#include "portcheck.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QProcess>
+#include <QPushButton>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QHostAddress>
+#include <QMessageBox>
+
+ArchiveCard::ArchiveCard(const QString &name, ServiceId service, QWidget *parent)
+    : QGroupBox(name, parent), m_service(service), m_file(new QLabel(tr("No archive selected."), this)),
+      m_report(new QLabel(tr("No inspection performed."), this)),
+      m_choose(new QPushButton(tr("Select and inspect archive"), this)),
+      m_install(new QPushButton(tr("Install inspected archive…"), this)),
+      m_backend(detectServiceBackend())
+{
+    auto *layout = new QVBoxLayout(this);
+    m_file->setTextFormat(Qt::PlainText);
+    m_file->setWordWrap(true);
+    m_file->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    m_report->setTextFormat(Qt::PlainText);
+    m_report->setWordWrap(true);
+    m_report->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    m_report->setAccessibleName(tr("Archive inspection result"));
+    layout->addWidget(m_file);
+    layout->addWidget(m_choose);
+    m_install->setEnabled(false);
+    layout->addWidget(m_install);
+    layout->addWidget(m_report);
+    if (m_service == ServiceId::DnscryptProxy) {
+        auto *help = new QLabel(tr("To check a detached signature offline, place the .minisig file "
+                                   "beside the archive with the same filename plus .minisig. "
+                                   "The system Minisign tool is required."), this);
+        help->setWordWrap(true);
+        layout->addWidget(help);
+    }
+    connect(m_choose, &QPushButton::clicked, this, &ArchiveCard::chooseArchive);
+    connect(m_install, &QPushButton::clicked, this, &ArchiveCard::install);
+}
+
+void ArchiveCard::setBackend(const ServiceBackend &backend)
+{
+    m_backend = backend;
+    m_install->setEnabled(m_canInstall && m_backend.init != InitSystem::Unknown);
+}
+
+void ArchiveCard::chooseArchive()
+{
+    const QString path = QFileDialog::getOpenFileName(this, tr("Select a local release archive"), {},
+                                                     tr("Tar archives (*.tar.gz *.tgz *.tar);;All files (*)"));
+    if (!path.isEmpty())
+        inspect(path);
+}
+
+void ArchiveCard::inspect(const QString &path)
+{
+    if (!m_choose->isEnabled() || path.isEmpty())
+        return;
+    m_selectedPath = path;
+    m_canInstall = false;
+    m_install->setEnabled(false);
+    m_file->setText(tr("Selected file: %1").arg(path));
+    m_report->setText(tr("Inspecting locally. No files will be installed or extracted."));
+    m_choose->setEnabled(false);
+    m_output.clear();
+    m_timedOut = false;
+    m_tooMuchOutput = false;
+
+    auto *process = new QProcess(this);
+    process->setStandardErrorFile(QProcess::nullDevice());
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, process, [this, process] {
+        m_timedOut = true;
+        process->kill();
+    });
+    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+        m_output.append(process->readAllStandardOutput());
+        if (m_output.size() > 16384) {
+            m_tooMuchOutput = true;
+            process->kill();
+        }
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        m_report->setText(tr("Could not start the archive inspector. Check that the application "
+                             "and its dependencies are installed correctly."));
+        m_choose->setEnabled(true);
+        process->deleteLater();
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process](int, QProcess::ExitStatus) { finish(process); });
+    const QString inspector = QDir(QCoreApplication::applicationDirPath())
+                                  .filePath(QStringLiteral("dns-archive-inspector"));
+    const QString software = m_service == ServiceId::AdGuardHome
+                                 ? QStringLiteral("adguard") : QStringLiteral("dnscrypt");
+    process->start(inspector, {software, path});
+    timeout->start(120000);
+}
+
+void ArchiveCard::install()
+{
+    if (!m_canInstall || m_selectedPath.isEmpty())
+        return;
+    if (m_backend.init == InitSystem::Unknown) {
+        QMessageBox::warning(this, tr("Service manager unavailable"),
+                             tr("A supported service manager could not be identified. "
+                                "Select one explicitly or manage the service separately."));
+        return;
+    }
+    QString helper = QDir(QCoreApplication::applicationDirPath())
+                         .filePath(QStringLiteral("dns-control-helper"));
+    if (!QFileInfo(helper).isExecutable())
+        helper = m_backend.privilegedHelper;
+    if (!QFileInfo(helper).isExecutable()
+        || !QFileInfo(m_backend.authorizationProgram).isExecutable()) {
+        QMessageBox::warning(this, tr("Authorization unavailable"),
+                             tr("The privileged helper or pkexec is unavailable."));
+        return;
+    }
+
+    const PortCheck port53 = checkDnsPort(QHostAddress(QStringLiteral("127.0.0.1")), 53);
+    const auto portText = [](const PortCheck &check) {
+        return tr("TCP %1, UDP %2")
+            .arg(check.tcp.state == PortState::Available ? tr("available")
+                 : check.tcp.state == PortState::InUse ? tr("in use") : tr("unknown"),
+                 check.udp.state == PortState::Available ? tr("available")
+                 : check.udp.state == PortState::InUse ? tr("in use") : tr("unknown"));
+    };
+    const QString manager = m_backend.init == InitSystem::Systemd ? tr("systemd")
+                           : m_backend.init == InitSystem::SysVinit ? tr("SysVinit")
+                           : tr("OpenRC");
+    const QString destination = m_service == ServiceId::AdGuardHome
+                                    ? QStringLiteral("/opt/AdGuardHome")
+                                    : QStringLiteral("/opt/dnscrypt-proxy");
+    const QString name = m_service == ServiceId::AdGuardHome
+                             ? QStringLiteral("AdGuardHome")
+                             : QStringLiteral("dnscrypt-proxy");
+    QMessageBox confirm(QMessageBox::Warning, tr("Confirm local installation"),
+                        tr("Install %1 %2 from:\n%3\n\n"
+                           "SHA-256: %4\nArchitecture: %5\n\n"
+                           "Planned changes:\n"
+                           "- install the executable under %6\n"
+                           "- create or update the %7 service definition\n"
+                           "- enable the service for boot and start it\n"
+                           "- preserve existing configuration files where practical\n"
+                           "- make no change to system DNS or firewall rules\n\n"
+                           "A snapshot at 127.0.0.1:53 reports %8. "
+                           "A conflicting service must be resolved before DNS setup.\n\n"
+                           "An unverified archive will not be claimed as verified.")
+                            .arg(name,
+                                 m_version.isEmpty() ? tr("(version not detected)") : m_version,
+                                 m_selectedPath, m_sha256, m_architecture, destination, manager,
+                                 portText(port53)),
+                        QMessageBox::Cancel | QMessageBox::Yes, this);
+    confirm.setDefaultButton(QMessageBox::Cancel);
+    if (confirm.exec() != QMessageBox::Yes)
+        return;
+
+    m_choose->setEnabled(false);
+    m_install->setEnabled(false);
+    m_report->setText(tr("Requesting authorization and installing…"));
+    auto *process = new QProcess(this);
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            m_report->setText(tr("Could not start pkexec. Check polkit and try again."));
+            m_choose->setEnabled(true);
+            m_install->setEnabled(m_canInstall);
+            process->deleteLater();
+        }
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process](int code, QProcess::ExitStatus status) {
+        m_choose->setEnabled(true);
+        m_install->setEnabled(m_canInstall);
+        if (status == QProcess::NormalExit && code == 0) {
+            m_report->setText(tr("Installation completed. Existing configuration files were not overwritten. "
+                                 "Review service status and logs before relying on DNS."));
+        } else {
+            m_report->setText(tr("Installation was cancelled or failed. No network or DNS settings were changed "
+                                 "by the GUI. Review the service manager and existing installation."));
+        }
+        process->deleteLater();
+    });
+    QStringList arguments{helper, QStringLiteral("install")};
+    arguments.append(m_backend.init == InitSystem::Systemd ? QStringLiteral("systemd")
+                       : m_backend.init == InitSystem::SysVinit ? QStringLiteral("sysvinit")
+                       : QStringLiteral("openrc"));
+    arguments.append(name);
+    arguments.append(m_selectedPath);
+    process->start(m_backend.authorizationProgram, arguments);
+}
+
+void ArchiveCard::finish(QProcess *process)
+{
+    m_output.append(process->readAllStandardOutput());
+    m_choose->setEnabled(true);
+    if (m_timedOut || m_tooMuchOutput || m_output.size() > 16384) {
+        m_report->setText(tr("Inspection did not finish safely. Try another archive."));
+        process->deleteLater();
+        return;
+    }
+
+    QJsonParseError error;
+    const QJsonDocument document = QJsonDocument::fromJson(m_output, &error);
+    const QJsonObject report = document.object();
+    const bool success = report.value(QStringLiteral("ok")).toBool();
+    const QString signature = report.value(QStringLiteral("signature")).toString();
+    const bool validSignature = signature == QLatin1String("not-found")
+        || signature == QLatin1String("tool-unavailable")
+        || (signature == QLatin1String("executable-verified") && m_service == ServiceId::AdGuardHome)
+        || (signature == QLatin1String("archive-verified") && m_service == ServiceId::DnscryptProxy)
+        || signature == QLatin1String("failed")
+        || signature == QLatin1String("error");
+    const bool validSuccess = report.value(QStringLiteral("architecture")).isString()
+        && !report.value(QStringLiteral("architecture")).toString().isEmpty()
+        && report.value(QStringLiteral("hostArchitecture")).isString()
+        && report.value(QStringLiteral("version")).isString()
+        && report.value(QStringLiteral("sha256")).isString()
+        && report.value(QStringLiteral("sha256")).toString().size() == 64
+        && report.value(QStringLiteral("cpuTypeMatches")).isBool()
+        && report.value(QStringLiteral("signature")).isString() && validSignature;
+    if (process->exitStatus() != QProcess::NormalExit || error.error != QJsonParseError::NoError
+        || !document.isObject() || !report.value(QStringLiteral("ok")).isBool()
+        || process->exitCode() != (success ? 0 : 1)
+        || (success && !validSuccess)
+        || (!success && (!report.value(QStringLiteral("error")).isString()
+                         || report.value(QStringLiteral("error")).toString().isEmpty()))) {
+        m_report->setText(tr("The archive inspector failed. Check the file and try again."));
+    } else if (!success) {
+        const QString detail = report.value(QStringLiteral("error")).toString();
+        m_report->setText(tr("Inspection failed: %1\n\nNo files were installed or extracted.").arg(detail));
+    } else {
+        const QString version = report.value(QStringLiteral("version")).toString();
+        m_sha256 = report.value(QStringLiteral("sha256")).toString();
+        m_architecture = report.value(QStringLiteral("architecture")).toString();
+        m_version = version;
+        m_canInstall = report.value(QStringLiteral("cpuTypeMatches")).toBool();
+        m_install->setEnabled(m_canInstall && m_backend.init != InitSystem::Unknown);
+        const QString cpu = report.value(QStringLiteral("cpuTypeMatches")).toBool()
+                                ? tr("CPU type and byte order match; this does not guarantee the program will run.")
+                                : tr("CPU type or byte order does not match; do not install this archive.");
+        QString verification;
+        if (signature == QLatin1String("executable-verified")) {
+            verification = tr("EXECUTABLE SIGNATURE VERIFIED for the inspected snapshot using the pinned "
+                              "AdGuard release key. THE ARCHIVE AND OTHER FILES ARE UNVERIFIED. "
+                              "The selected file may change after inspection; offline verification cannot "
+                              "detect key revocation.");
+        } else if (signature == QLatin1String("archive-verified")) {
+            verification = tr("VERIFIED SNAPSHOT: the archive snapshot matching the SHA-256 above was signed "
+                              "with the pinned previous dnscrypt-proxy release key. The selected file may "
+                              "change after inspection. Offline verification cannot detect key revocation.");
+        } else if (signature == QLatin1String("failed")) {
+            verification = tr("SIGNATURE NOT VERIFIED: verification failed or the verifier reported an error. "
+                              "Do not use this archive. Check the verifier and obtain a fresh copy and "
+                              "signature from the official release source.");
+        } else if (signature == QLatin1String("tool-unavailable")) {
+            verification = m_service == ServiceId::AdGuardHome
+                               ? tr("UNVERIFIED: /usr/bin/gpgv is unavailable. Install GnuPG verification "
+                                    "tools and inspect again.")
+                               : tr("UNVERIFIED: a signature was found, but /usr/bin/minisign is unavailable. "
+                                    "Install Minisign and inspect again.");
+        } else if (signature == QLatin1String("not-found")) {
+            verification = m_service == ServiceId::AdGuardHome
+                               ? tr("UNVERIFIED: no matching AdGuardHome.sig was found in the archive. "
+                                    "A digest alone does not establish origin or safety.")
+                               : tr("UNVERIFIED: no accompanying .minisig file was found. A digest alone "
+                                    "does not establish origin or safety.");
+        } else if (signature == QLatin1String("error")) {
+            verification = tr("UNVERIFIED: the signature check could not be completed, or the archive changed "
+                              "during inspection. Check the files and inspect again.");
+        }
+        m_report->setText(tr("Archive inspected; executable ELF header found.\n"
+                             "Version inferred from filename: %1\n"
+                             "Archive CPU type: %2; host CPU type: %3\n%4\n"
+                             "SHA-256: %5\n\n%6\n\n"
+                             "Inspection made no changes. Installation is a separate action.")
+                              .arg(version.isEmpty() ? tr("not detected") : version,
+                                   report.value(QStringLiteral("architecture")).toString(),
+                                   report.value(QStringLiteral("hostArchitecture")).toString(), cpu,
+                                   report.value(QStringLiteral("sha256")).toString(), verification));
+    }
+    process->deleteLater();
+}
