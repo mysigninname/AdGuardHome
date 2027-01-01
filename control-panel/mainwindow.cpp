@@ -26,13 +26,15 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSignalBlocker>
+#include <QStyle>
 #include <QTimer>
 #include <QTabWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_systemPalette(QApplication::palette()), m_address(new QLineEdit(this)),
+    : QMainWindow(parent), m_systemPalette(QApplication::palette()),
+      m_systemStyle(QApplication::style()->objectName()), m_address(new QLineEdit(this)),
       m_connectionStatus(new QLabel(tr("Connection not checked."), this)),
       m_checkConnection(new QPushButton(tr("Check connection"), this)),
       m_network(new QNetworkAccessManager(this))
@@ -106,7 +108,7 @@ MainWindow::MainWindow(QWidget *parent)
     adguardLayout->addWidget(adguard);
     dnscryptLayout->addWidget(dnscrypt);
     overviewLayout->addWidget(new PortCheckCard(content));
-    auto *adguardArchive = new ArchiveCard(tr("AdGuard Home local archive"), ServiceId::AdGuardHome, content);
+    auto *adguardArchive = new ArchiveCard(tr("Offline: install from a local archive"), ServiceId::AdGuardHome, content);
     auto *dnscryptArchive = new ArchiveCard(tr("dnscrypt-proxy local archive"), ServiceId::DnscryptProxy, content);
     adguardArchive->setBackend(detectedBackend);
     dnscryptArchive->setBackend(detectedBackend);
@@ -158,7 +160,24 @@ MainWindow::MainWindow(QWidget *parent)
         previous = index;
     });
 
-    adguardLayout->addWidget(adguardArchive);
+    auto *installation = new QGroupBox(tr("Install AdGuard Home"), content);
+    installation->setObjectName(QStringLiteral("adguardInstallation"));
+    auto *installationLayout = new QVBoxLayout(installation);
+    auto *installIntro = new QLabel(tr("Choose one installation path. Both install AdGuard Home as a "
+                                       "separate system service after review and authorization."), installation);
+    installIntro->setWordWrap(true);
+    installationLayout->addWidget(installIntro);
+    installationLayout->addWidget(adviceButton(tr("Before installing AdGuard Home"),
+        tr("Confirm the service manager and DNS port on the Start here tab. "
+           "Use the offline path if you already have a compatible Linux release archive; "
+           "inspection does not contact the internet. Alternatively, check the official "
+           "release online and explicitly approve its download.\n\n"
+           "Both paths require a separate installation confirmation. This preview cannot "
+           "safely update or replace an existing installation, and its checks cannot detect "
+           "every conflict. Back up the entire test system first."),
+        installation));
+    installationLayout->addWidget(adguardArchive);
+    adguardLayout->addWidget(installation);
     dnscryptLayout->addWidget(dnscryptArchive);
     dnscryptLayout->addWidget(new ConfigCheckCard(content));
     integrationLayout->addWidget(new IntegrationCard(content));
@@ -170,12 +189,12 @@ MainWindow::MainWindow(QWidget *parent)
     dnscryptLayout->addWidget(editDraft);
 
     auto *adguardVersion = new VersionCard(tr("AdGuard Home local version"), ServiceId::AdGuardHome, content);
-    auto *adguardRelease = new ReleaseCard(tr("AdGuard Home releases"),
+    auto *adguardRelease = new ReleaseCard(tr("Online: download and install"),
         QUrl(QStringLiteral("https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest")),
         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"), content);
     connect(adguardVersion, &VersionCard::versionChanged, adguardRelease, &ReleaseCard::setLocalVersion);
+    installationLayout->addWidget(adguardRelease);
     adguardLayout->addWidget(adguardVersion);
-    adguardLayout->addWidget(adguardRelease);
     auto *dnscryptVersion = new VersionCard(tr("dnscrypt-proxy local version"), ServiceId::DnscryptProxy, content);
     auto *dnscryptRelease = new ReleaseCard(tr("dnscrypt-proxy releases"),
         QUrl(QStringLiteral("https://api.github.com/repos/DNSCrypt/dnscrypt-proxy/releases/latest")),
@@ -251,10 +270,15 @@ MainWindow::MainWindow(QWidget *parent)
 
 void MainWindow::applyAppearance(int index)
 {
+    const QString styleSheet = this->styleSheet();
+    setStyleSheet({});
     if (index == 0) {
+        QApplication::setStyle(m_systemStyle);
         QApplication::setPalette(m_systemPalette);
+        setStyleSheet(styleSheet);
         return;
     }
+    QApplication::setStyle(QStringLiteral("Fusion"));
     QPalette palette;
     const bool dark = index == 2;
     const QColor background(dark ? "#0d1117" : "#ffffff");
@@ -276,6 +300,7 @@ void MainWindow::applyAppearance(int index)
     palette.setColor(QPalette::Disabled, QPalette::WindowText, disabled);
     palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
     QApplication::setPalette(palette);
+    setStyleSheet(styleSheet);
 }
 
 void MainWindow::openAdGuard()

@@ -23,6 +23,15 @@ ArchiveCard::ArchiveCard(const QString &name, ServiceId service, QWidget *parent
       m_backend(detectServiceBackend())
 {
     auto *layout = new QVBoxLayout(this);
+    if (m_service == ServiceId::AdGuardHome) {
+        auto *steps = new QLabel(tr("1. Select the official Linux .tar.gz archive for your CPU.\n"
+                                    "2. Review the inspection, architecture, and verification result.\n"
+                                    "3. Select Install inspected archive and confirm the system changes.\n\n"
+                                    "This path works offline; inspection does not download verification files."),
+                                 this);
+        steps->setWordWrap(true);
+        layout->addWidget(steps);
+    }
     m_file->setTextFormat(Qt::PlainText);
     m_file->setWordWrap(true);
     m_file->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);

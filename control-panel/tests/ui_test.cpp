@@ -7,6 +7,7 @@
 #include "integrationbackup.h"
 #include "portcheckcard.h"
 #include "releasecard.h"
+#include "releaseasset.h"
 #include "servicecard.h"
 #include "versioncard.h"
 
@@ -32,8 +33,10 @@
 #include <QProcessEnvironment>
 #include <QPushButton>
 #include <QSettings>
+#include <QScrollArea>
 #include <QScopeGuard>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTabWidget>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -62,7 +65,11 @@ private slots:
     void archiveInspection();
     void adguardSignedArchive();
     void portChecks();
+    void authorizedPortRecheck();
+    void authorizedPortDiagnostics();
     void releaseChecks();
+    void releaseArchitectureSelection();
+    void dnscryptReleaseArchitecture();
     void releaseDownloadConfirmation();
     void localVersionChecks();
     void configurationPathKeyboardFocus();
@@ -153,12 +160,45 @@ void UiTest::preview()
     QCOMPARE(tabs->count(), 4);
     for (int i = 0; i < tabs->count(); ++i)
         QVERIFY(tabs->isTabEnabled(i));
+    auto *installation = window.findChild<QGroupBox *>(QStringLiteral("adguardInstallation"));
+    QVERIFY(installation);
+    auto *offline = installation->findChild<ArchiveCard *>();
+    auto *online = installation->findChild<ReleaseCard *>();
+    QVERIFY(offline && online);
+    QCOMPARE(offline->title(), QStringLiteral("Offline: install from a local archive"));
+    QCOMPARE(online->title(), QStringLiteral("Online: download and install"));
+    bool offlineSteps = false;
+    for (const auto *label : offline->findChildren<QLabel *>())
+        offlineSteps |= label->text().contains(QStringLiteral("This path works offline"));
+    bool onlineSteps = false;
+    for (const auto *label : online->findChildren<QLabel *>())
+        onlineSteps |= label->text().contains(QStringLiteral("Check the latest official release"));
+    QVERIFY(offlineSteps && onlineSteps);
     auto *appearance = window.menuBar()->actions().first()->menu();
     QVERIFY(appearance);
     QCOMPARE(appearance->actions().size(), 3);
+    const QString systemStyle = QApplication::style()->objectName();
     appearance->actions().at(2)->trigger();
     QCOMPARE(QSettings().value(QStringLiteral("appearance")).toInt(), 2);
+    QCOMPARE(QApplication::style()->objectName(), QStringLiteral("fusion"));
+    for (int i = 0; i < tabs->count(); ++i) {
+        tabs->setCurrentIndex(i);
+        auto *scroll = qobject_cast<QScrollArea *>(tabs->widget(i));
+        QVERIFY(scroll);
+        QCOMPARE(scroll->widget()->palette().color(QPalette::Window), QColor("#161b22"));
+        QCOMPARE(scroll->widget()->palette().color(QPalette::WindowText), QColor("#f0f6fc"));
+        const auto *label = scroll->widget()->findChild<QLabel *>();
+        QVERIFY(label);
+        QCOMPARE(label->palette().color(QPalette::WindowText), QColor("#f0f6fc"));
+        const QImage page = scroll->widget()->grab().toImage();
+        QCOMPARE(page.pixelColor(page.width() - 2, 2), QColor("#161b22"));
+    }
+    appearance->actions().at(1)->trigger();
+    auto *firstPage = qobject_cast<QScrollArea *>(tabs->widget(0));
+    QVERIFY(firstPage);
+    QCOMPARE(firstPage->widget()->palette().color(QPalette::Window), QColor("#f6f8fa"));
     appearance->actions().at(0)->trigger();
+    QCOMPARE(QApplication::style()->objectName(), systemStyle);
 }
 
 void UiTest::openRcStatus()
@@ -514,6 +554,175 @@ void UiTest::portChecks()
     QVERIFY(result->text().startsWith(QStringLiteral("Enter a numeric")));
 }
 
+void UiTest::authorizedPortRecheck()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString authorization = directory.filePath(QStringLiteral("authorize"));
+    QFile script(authorization);
+    QVERIFY(script.open(QIODevice::WriteOnly));
+    QVERIFY(script.write("#!/bin/sh\necho '0 0 0 0'\n") > 0);
+    script.close();
+    QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    ServiceBackend backend;
+    backend.authorizationProgram = authorization;
+    backend.privilegedHelper = QStringLiteral("/bin/true");
+    PortCheckCard card(backend);
+    auto *ordinary = card.findChildren<QPushButton *>().at(0);
+    auto *authorized = card.findChildren<QPushButton *>().at(1);
+    auto *address = card.findChild<QLineEdit *>();
+    QLabel *result = nullptr;
+    for (auto *label : card.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("DNS port check result"))
+            result = label;
+    }
+    QVERIFY(ordinary && authorized && address && result);
+    authorized->setEnabled(true);
+    QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            dialog->button(QMessageBox::Yes)->click();
+    });
+    authorized->click();
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("TCP: Available")), 7000);
+    QVERIFY(result->text().contains(QStringLiteral("Checked with authorization")));
+    QVERIFY(!ordinary->isEnabled());
+    QVERIFY(authorized->isEnabled());
+    QCOMPARE(authorized->text(), QStringLiteral("Check again with authorization…"));
+    const QString previous = result->text();
+    ordinary->click();
+    QCOMPARE(result->text(), previous);
+    QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            dialog->button(QMessageBox::No)->click();
+    });
+    authorized->click();
+    QCOMPARE(result->text(), previous);
+    QVERIFY(authorized->isEnabled());
+    QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(script.write("#!/bin/sh\necho '1 98 0 0'\n") > 0);
+    script.close();
+    QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            dialog->button(QMessageBox::Yes)->click();
+    });
+    authorized->click();
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("TCP: In use")), 7000);
+    QVERIFY(!ordinary->isEnabled());
+    QVERIFY(authorized->isEnabled());
+    address->setText(QStringLiteral("127.0.0.2"));
+    QCOMPARE(result->text(), QStringLiteral("Not checked."));
+    QVERIFY(ordinary->isEnabled());
+    QVERIFY(!authorized->isEnabled());
+    QCOMPARE(ordinary->text(), QStringLiteral("Check TCP and UDP"));
+}
+
+void UiTest::authorizedPortDiagnostics()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString authorization = directory.filePath(QStringLiteral("authorize"));
+    ServiceBackend backend;
+    backend.authorizationProgram = authorization;
+    backend.privilegedHelper = QStringLiteral("/bin/true");
+    const QList<QPair<QByteArray, QString>> cases{
+        {"echo '0 0 0 0'; exit 0", QStringLiteral("TCP: Available")},
+        {"echo '2 13 2 13'; exit 0", QStringLiteral("permission denied even after authorization")},
+        {"exit 126", QStringLiteral("authentication dialog was dismissed")},
+        {"echo 'private diagnostic' >&2; exit 127", QStringLiteral("could not authorize or execute")},
+        {"exit 77", QStringLiteral("did not receive administrator privileges")},
+        {"exit 64", QStringLiteral("helper rejected")},
+        {"echo garbage; exit 0", QStringLiteral("unrecognized port-check response")},
+        {"echo 'symbol lookup error: private diagnostic' >&2; exit 127",
+         QStringLiteral("runtime libraries could not be loaded")}
+    };
+    for (const auto &test : cases) {
+        QFile script(authorization);
+        QVERIFY(script.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QVERIFY(script.write("#!/bin/sh\n" + test.first + "\n") > 0);
+        script.close();
+        QVERIFY(script.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        PortCheckCard card(backend);
+        QPushButton *authorize = nullptr;
+        QLabel *result = nullptr;
+        for (auto *button : card.findChildren<QPushButton *>()) {
+            if (button->text() == QStringLiteral("Check with authorization…"))
+                authorize = button;
+        }
+        for (auto *label : card.findChildren<QLabel *>()) {
+            if (label->accessibleName() == QStringLiteral("DNS port check result"))
+                result = label;
+        }
+        QVERIFY(authorize && result);
+        authorize->setEnabled(true);
+        QTimer::singleShot(0, [] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                dialog->button(QMessageBox::Yes)->click();
+        });
+        authorize->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(result->text().contains(test.second),
+                                 qPrintable(result->text()), 7000);
+        QVERIFY(!result->text().contains(QStringLiteral("private diagnostic")));
+        if (test.first.contains("exit 127"))
+            QVERIFY(result->text().contains(QStringLiteral("Exit code: 127")));
+    }
+}
+
+void UiTest::releaseArchitectureSelection()
+{
+    QCOMPARE(releaseArchiveName(ServiceId::AdGuardHome, QStringLiteral("x86_64"), QStringLiteral("v1.2.3")),
+             QStringLiteral("AdGuardHome_linux_amd64.tar.gz"));
+    QCOMPARE(releaseArchiveName(ServiceId::DnscryptProxy, QStringLiteral("arm64"), QStringLiteral("2.1.22")),
+             QStringLiteral("dnscrypt-proxy-linux_arm64-2.1.22.tar.gz"));
+    QCOMPARE(releaseArchiveName(ServiceId::AdGuardHome, QStringLiteral("i386"), QStringLiteral("v1.2.3")),
+             QStringLiteral("AdGuardHome_linux_386.tar.gz"));
+    QCOMPARE(releaseArchiveName(ServiceId::DnscryptProxy, QStringLiteral("x86_64"), QStringLiteral("v2.1.22")),
+             QStringLiteral("dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz"));
+    QVERIFY(releaseArchiveName(ServiceId::AdGuardHome, QStringLiteral("arm"), QStringLiteral("v1.2.3")).isEmpty());
+    QVERIFY(releaseArchiveName(ServiceId::DnscryptProxy, QStringLiteral("unknown"), QStringLiteral("v2.1.22")).isEmpty());
+    QVERIFY(releaseArchiveName(ServiceId::DnscryptProxy, QStringLiteral("x86_64"), QStringLiteral("latest")).isEmpty());
+}
+
+void UiTest::dnscryptReleaseArchitecture()
+{
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("Fixture describes an x86-64 release.");
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    int requests = 0;
+    QByteArray payload = R"({"tag_name":"2.1.22","draft":false,"prerelease":false,"assets":[{"name":"dnscrypt-proxy-linux_x86_64-2.1.21.tar.gz","browser_download_url":"https://github.com/test/old.tar.gz"},{"name":"dnscrypt-proxy-linux_arm64-2.1.22.tar.gz","browser_download_url":"https://github.com/test/arm.tar.gz"},{"name":"dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz","browser_download_url":"https://github.com/test/correct.tar.gz"}]})";
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            socket->readAll();
+            ++requests;
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(payload.size())
+                          + "\r\nConnection: close\r\n\r\n" + payload);
+            socket->disconnectFromHost();
+        });
+    });
+    ReleaseCard card(QStringLiteral("dnscrypt-proxy releases"),
+                     QUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(server.serverPort())),
+                     QStringLiteral("https://github.com/DNSCrypt/dnscrypt-proxy/releases"));
+    auto *check = card.findChildren<QPushButton *>().at(0);
+    auto *download = card.findChildren<QPushButton *>().at(1);
+    QLabel *result = nullptr;
+    for (auto *label : card.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Latest release result"))
+            result = label;
+    }
+    QVERIFY(result);
+    check->click();
+    QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+    QVERIFY(result->text().contains(QStringLiteral("Selected matching archive: dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz")));
+
+    payload = R"({"tag_name":"2.1.22","draft":false,"prerelease":false,"assets":[{"name":"dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz","browser_download_url":"https://github.com/test/one.tar.gz"},{"name":"dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz","browser_download_url":"https://github.com/test/two.tar.gz"}]})";
+    check->click();
+    QTRY_COMPARE_WITH_TIMEOUT(requests, 2, 7000);
+    QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 7000);
+    QVERIFY(!download->isEnabled());
+    QVERIFY(result->text().contains(QStringLiteral("No unique matching archive")));
+}
+
 void UiTest::releaseChecks()
 {
     QTcpServer server;
@@ -580,6 +789,10 @@ void UiTest::releaseChecks()
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("rate-limited")), 7000);
 
+    status = 503;
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("HTTP 503")), 7000);
+
     status = 200;
     payload = R"({"tag_name":"v1.2.3\n","draft":false,"prerelease":false})";
     button->click();
@@ -589,17 +802,21 @@ void UiTest::releaseChecks()
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("too large")), 7000);
     QVERIFY(button->isEnabled());
+    server.close();
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("network error")), 7000);
+    QVERIFY(!result->text().contains(url.toString()));
 }
 
 void UiTest::releaseDownloadConfirmation()
 {
-    if (QSysInfo::buildCpuArchitecture() != QLatin1String("x86_64"))
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
         QSKIP("Fixture describes an x86-64 release.");
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost));
     int requests = 0;
     QByteArray payload =
-        R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.2.3/AdGuardHome_linux_amd64.tar.gz"}]})";
+        R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_arm64.tar.gz","browser_download_url":"https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.2.3/AdGuardHome_linux_arm64.tar.gz"},{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.2.3/AdGuardHome_linux_amd64.tar.gz"}]})";
     connect(&server, &QTcpServer::newConnection, &server, [&] {
         auto *socket = server.nextPendingConnection();
         connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
@@ -622,6 +839,14 @@ void UiTest::releaseDownloadConfirmation()
     auto *download = card.findChildren<QPushButton *>().at(1);
     check->click();
     QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+    QLabel *result = nullptr;
+    for (auto *label : card.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Latest release result"))
+            result = label;
+    }
+    QVERIFY(result);
+    QVERIFY(result->text().contains(QStringLiteral("System architecture: x86_64")));
+    QVERIFY(result->text().contains(QStringLiteral("Selected matching archive: AdGuardHome_linux_amd64.tar.gz")));
     QCOMPARE(requests, 1);
     QTimer::singleShot(0, [] {
         if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
@@ -630,9 +855,15 @@ void UiTest::releaseDownloadConfirmation()
     download->click();
     QCOMPARE(requests, 1);
     QVERIFY(download->isEnabled());
-    payload = R"({"draft":true})";
+    payload = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_arm64.tar.gz","browser_download_url":"https://github.com/test/arm64.tar.gz"}]})";
     check->click();
     QTRY_COMPARE_WITH_TIMEOUT(requests, 2, 7000);
+    QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 7000);
+    QVERIFY(!download->isEnabled());
+    QVERIFY(result->text().contains(QStringLiteral("No unique matching archive")));
+    payload = R"({"draft":true})";
+    check->click();
+    QTRY_COMPARE_WITH_TIMEOUT(requests, 3, 7000);
     QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 7000);
     QVERIFY(!download->isEnabled());
 }

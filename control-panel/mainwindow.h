@@ -23,6 +23,7 @@ private:
     QUrl adGuardAddress() const;
 
     QPalette m_systemPalette;
+    QString m_systemStyle;
     QLineEdit *m_address;
     QLabel *m_connectionStatus;
     QPushButton *m_checkConnection;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(dns_control_panel VERSION 0.1.4 LANGUAGES CXX)
+project(dns_control_panel VERSION 0.1.5 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,8 @@ qt_add_executable(dns-control-panel
     portcheckcard.h
     releasecard.cpp
     releasecard.h
+    releaseasset.cpp
+    releaseasset.h
     signatureverify.cpp
     signatureverify.h
     trustedkeys.qrc
@@ -162,6 +164,8 @@ if(BUILD_TESTING)
         portcheckcard.h
         releasecard.cpp
         releasecard.h
+        releaseasset.cpp
+        releaseasset.h
         signatureverify.cpp
         signatureverify.h
         trustedkeys.qrc

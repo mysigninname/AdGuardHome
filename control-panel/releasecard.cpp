@@ -1,4 +1,5 @@
 #include "releasecard.h"
+#include "releaseasset.h"
 #include "signatureverify.h"
 
 #include <QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSslSocket>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -74,13 +76,29 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
     }
     sourceLabel->setWordWrap(true);
     layout->addWidget(sourceLabel);
-    auto *format = new QLabel(m_dnscrypt
-        ? tr("Select the Linux .tar.gz archive for your CPU, named dnscrypt-proxy-linux_<architecture>-<version>.tar.gz.")
-        : tr("Select the Linux .tar.gz archive for your CPU, named AdGuardHome_linux_<architecture>.tar.gz."),
+    const QString architecture = QSysInfo::currentCpuArchitecture();
+    const ServiceId service = m_dnscrypt ? ServiceId::DnscryptProxy : ServiceId::AdGuardHome;
+    const bool supported = !releaseArchiveName(service, architecture, QStringLiteral("1.2.3")).isEmpty();
+    auto *format = new QLabel(supported
+        ? tr("Detected system architecture: %1. The latest release check selects a matching Linux archive automatically.")
+              .arg(architecture)
+        : tr("Detected system architecture: %1. Automatic archive selection is unavailable; "
+             "review the official release page manually.")
+              .arg(architecture.isEmpty() ? tr("unknown") : architecture),
         this);
+    format->setAccessibleName(tr("Detected system architecture"));
     format->setTextFormat(Qt::PlainText);
     format->setWordWrap(true);
     layout->addWidget(format);
+    if (!m_dnscrypt) {
+        auto *steps = new QLabel(tr("1. Check the latest official release.\n"
+                                    "2. Confirm downloading and verifying the selected archive.\n"
+                                    "3. Review and confirm installation of the verified download.\n\n"
+                                    "If you download manually, use the offline installation path above."),
+                                 this);
+        steps->setWordWrap(true);
+        layout->addWidget(steps);
+    }
     connect(m_button, &QPushButton::clicked, this, &ReleaseCard::check);
     m_button->setProperty("primaryAction", true);
     layout->addWidget(m_button);
@@ -132,11 +150,12 @@ void ReleaseCard::showRelease()
         }
         comparison += tr(" The service may use a different executable.");
     }
-    QString asset = m_assetName.isEmpty()
-                        ? tr("No recognized architecture asset.")
-                        : tr("Architecture asset: %1").arg(m_assetName);
-    m_result->setText(tr("Latest stable release: %1\n%2\nOfficial source: %3\n%4")
-                          .arg(m_latestVersion, comparison, m_apiUrl.toString(), asset));
+    const QString asset = m_assetName.isEmpty()
+        ? tr("No unique matching archive was found; automatic download is unavailable.")
+        : tr("Selected matching archive: %1").arg(m_assetName);
+    m_result->setText(tr("Latest stable release: %1\nSystem architecture: %2\n%3\nOfficial source: %4\n%5")
+                          .arg(m_latestVersion, QSysInfo::currentCpuArchitecture(), comparison,
+                               m_apiUrl.toString(), asset));
 }
 
 void ReleaseCard::check()
@@ -159,7 +178,11 @@ void ReleaseCard::check()
     reply->setReadBufferSize(65536);
     auto *timeout = new QTimer(reply);
     timeout->setSingleShot(true);
-    connect(timeout, &QTimer::timeout, reply, &QNetworkReply::abort);
+    auto timedOut = std::make_shared<bool>(false);
+    connect(timeout, &QTimer::timeout, reply, [reply, timedOut] {
+        *timedOut = true;
+        reply->abort();
+    });
     auto body = std::make_shared<QByteArray>();
     auto tooLarge = std::make_shared<bool>(false);
     connect(reply, &QNetworkReply::readyRead, reply, [reply, body, tooLarge] {
@@ -169,7 +192,7 @@ void ReleaseCard::check()
             reply->abort();
         }
     });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, body, tooLarge] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, body, tooLarge, timedOut] {
         const QByteArray tail = reply->read(qMax<qint64>(0, 262145 - body->size()));
         if (body->size() + tail.size() > 262144)
             *tooLarge = true;
@@ -182,9 +205,22 @@ void ReleaseCard::check()
             m_result->setText(tr("The release source denied or rate-limited the request. Try again later."));
         } else if (status >= 300 && status < 400) {
             m_result->setText(tr("The release source redirected the request. Redirects are not followed."));
+        } else if (*timedOut || reply->error() == QNetworkReply::TimeoutError) {
+            m_result->setText(tr("The release check timed out. Check your connection or firewall and retry."));
+        } else if (status >= 400) {
+            m_result->setText(tr("The release source returned HTTP %1. Try again later.").arg(status));
+        } else if (!QSslSocket::supportsSsl() && m_apiUrl.scheme() == QLatin1String("https")) {
+            m_result->setText(tr("The TLS library could not be loaded. The application cannot securely "
+                                 "check releases; use a local archive or check the AppImage installation."));
+        } else if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
+            m_result->setText(tr("A secure connection could not be established. Check your system "
+                                 "clock, certificate trust store, and any HTTPS filtering."));
+        } else if (reply->error() == QNetworkReply::HostNotFoundError) {
+            m_result->setText(tr("The release host could not be found. Check DNS and your connection."));
         } else if (reply->error() != QNetworkReply::NoError || status != 200) {
-            m_result->setText(tr("Could not check the official release source. Check your internet "
-                                 "connection and try again. Local management remains available offline."));
+            m_result->setText(tr("Could not check the official release source (network error %1). "
+                                 "Check your connection, firewall, or proxy settings. Local management "
+                                 "remains available offline.").arg(static_cast<int>(reply->error())));
         } else {
             QJsonParseError error;
             const auto document = QJsonDocument::fromJson(*body, &error);
@@ -209,48 +245,40 @@ void ReleaseCard::check()
                 m_downloadReady = false;
                 m_archiveDigest.clear();
                 m_update->setEnabled(false);
-                const QString arch = QSysInfo::buildCpuArchitecture();
-                const QString adguardArch = arch == QLatin1String("x86_64") ? QStringLiteral("amd64")
-                    : arch == QLatin1String("arm64") ? QStringLiteral("arm64")
-                    : arch == QLatin1String("i386") ? QStringLiteral("386")
-                    : arch == QLatin1String("arm") ? QStringLiteral("arm") : QString();
-                const QString dnsArch = arch == QLatin1String("x86_64") ? QStringLiteral("x86_64")
-                    : arch == QLatin1String("arm64") ? QStringLiteral("aarch64")
-                    : arch == QLatin1String("i386") ? QStringLiteral("i386")
-                    : arch == QLatin1String("arm") ? QStringLiteral("arm") : QString();
+                const QString expected = releaseArchiveName(
+                    m_dnscrypt ? ServiceId::DnscryptProxy : ServiceId::AdGuardHome,
+                    QSysInfo::currentCpuArchitecture(), tag);
+                int archiveCount = 0;
+                int signatureCount = 0;
                 const QJsonArray assets = object.value(QStringLiteral("assets")).toArray();
                 for (const QJsonValue &value : assets) {
                     const QJsonObject asset = value.toObject();
                     const QString name = asset.value(QStringLiteral("name")).toString();
                     const QString url = asset.value(QStringLiteral("browser_download_url")).toString();
                     const QString digest = asset.value(QStringLiteral("digest")).toString();
-                    if (m_dnscrypt) {
-                        const QString prefix = QStringLiteral("dnscrypt-proxy-linux_%1-").arg(dnsArch);
-                        if (!dnsArch.isEmpty() && name.startsWith(prefix) && name.endsWith(QStringLiteral(".tar.gz"))
-                            && name != m_assetName) {
-                            m_assetName = name;
-                            m_assetUrl = url;
-                            m_assetDigest = digest.startsWith(QStringLiteral("sha256:"))
-                                                ? digest.mid(7) : QString();
-                        } else if (!dnsArch.isEmpty() && name.startsWith(prefix)
-                                   && name.endsWith(QStringLiteral(".tar.gz.minisig"))) {
-                            m_signatureName = name;
-                            m_signatureUrl = url;
-                        }
-                    } else {
-                        const QString suffix = QStringLiteral("AdGuardHome_linux_%1.tar.gz").arg(adguardArch);
-                        if (!adguardArch.isEmpty() && name == suffix) {
-                            m_assetName = name;
-                            m_assetUrl = url;
-                            m_assetDigest = digest.startsWith(QStringLiteral("sha256:"))
-                                                ? digest.mid(7) : QString();
-                        }
+                    if (!expected.isEmpty() && name == expected) {
+                        ++archiveCount;
+                        m_assetName = name;
+                        m_assetUrl = url;
+                        m_assetDigest = digest.startsWith(QStringLiteral("sha256:"))
+                                            ? digest.mid(7) : QString();
+                    } else if (m_dnscrypt && !expected.isEmpty()
+                               && name == expected + QStringLiteral(".minisig")) {
+                        ++signatureCount;
+                        m_signatureName = name;
+                        m_signatureUrl = url;
                     }
                 }
-                if (m_assetUrl.isEmpty())
-                    m_result->setText(tr("The latest release has no asset recognized for this architecture."));
-                else
+                if (archiveCount != 1 || m_assetUrl.isEmpty()) {
+                    m_assetName.clear();
+                    m_assetUrl.clear();
+                } else {
                     m_download->setEnabled(true);
+                }
+                if (signatureCount != 1) {
+                    m_signatureName.clear();
+                    m_signatureUrl.clear();
+                }
                 showRelease();
             }
         }
@@ -270,10 +298,11 @@ void ReleaseCard::download()
         return;
     }
     if (QMessageBox::question(this, tr("Download official release"),
-                              tr("Download %1 (%2) from the project's official GitHub release?\n\n"
+                              tr("Download %1 (%2) for the detected system architecture %3 "
+                                 "from the project's official GitHub release?\n\n"
                                  "The archive and any required verification file will be downloaded "
                                  "to a temporary directory. No service is installed without a separate confirmation.")
-                                  .arg(m_assetName, m_latestVersion),
+                                  .arg(m_assetName, m_latestVersion, QSysInfo::currentCpuArchitecture()),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes)
         return;

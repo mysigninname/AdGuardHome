@@ -90,6 +90,26 @@ if [ "$#" -gt 0 ]; then
     "$SHARUN" lib4bin --libs-only --with-hooks --dst-dir "$APPDIR" "$@"
 fi
 
+# Qt loads OpenSSL dynamically, so Sharun cannot discover libssl from the TLS plugin.
+SSL_DIR="${OPENSSL_RUNTIME_DIR:-}"
+if [ -z "$SSL_DIR" ]; then
+    SSL_PATH="$("${CXX:-c++}" -print-file-name=libssl.so.3)"
+    SSL_DIR="$(dirname -- "$SSL_PATH")"
+fi
+if [ ! -f "$SSL_DIR/libssl.so.3" ] || [ ! -f "$SSL_DIR/libcrypto.so.3" ]; then
+    echo "OpenSSL 3 runtime pair not found. Set OPENSSL_RUNTIME_DIR to its library directory." >&2
+    exit 2
+fi
+if [ -f "$APPDIR/shared/lib/libcrypto.so.3" ] \
+    && ! cmp -s "$SSL_DIR/libcrypto.so.3" "$APPDIR/shared/lib/libcrypto.so.3"; then
+    echo "OpenSSL runtime does not match the bundled libcrypto. Set OPENSSL_RUNTIME_DIR to the matching library directory." >&2
+    exit 2
+fi
+cp -L "$SSL_DIR/libssl.so.3" "$APPDIR/shared/lib/libssl.so.3"
+if [ ! -f "$APPDIR/shared/lib/libcrypto.so.3" ]; then
+    cp -L "$SSL_DIR/libcrypto.so.3" "$APPDIR/shared/lib/libcrypto.so.3"
+fi
+
 # Host EGL drivers and the Wayland client ABI must come from the same system.
 find "$APPDIR/shared/lib" \( -type f -o -type l \) \
     \( -name 'libwayland-client.so*' -o -name 'libwayland-cursor.so*' \

@@ -36,6 +36,11 @@ release controls; the Integration tab is optional. All tabs remain accessible
 in any order. Tips and guidance buttons open additional explanations. Appearance
 settings are in the top menu.
 
+On the AdGuard Home tab, **Install AdGuard Home** separates offline installation
+from a local archive and online installation from an official release. Choose
+either path, follow its review steps, and confirm installation separately.
+Existing installations cannot be updated or replaced by this preview.
+
 Automatic detection checks the active init system and its manager. On SysVinit,
 if the running PID 1 executable cannot be read, the panel may infer SysVinit
 from PID 1's name, `/etc/inittab`, and the installed `/sbin/init` binary. This
@@ -57,7 +62,16 @@ unknown, not as available.
 If permission prevents an unprivileged bind, **Check with authorization**
 asks for permission to repeat the bind with the privileged helper. It opens no
 listener and changes no configuration. Cancellation, missing authorization
-tools, or a failed check leave the result unknown.
+tools, or a failed check leave the result unknown. Once a check needs
+authorization, repeat it using **Check again with authorization**; the
+unprivileged button is disabled for that address and port. Changing either
+input resets the check.
+Authorization failures distinguish a dismissed prompt, execution failure,
+timeout, and invalid helper output. If `pkexec /usr/bin/id` succeeds in a
+terminal but the AppImage helper cannot execute, try launching the AppImage
+with `APPIMAGE_EXTRACT_AND_RUN=1` and repeat the check. Some mounted AppImages
+are inaccessible across the authorization boundary. This is a diagnostic
+workaround, not a confirmed fix for every system; never run the GUI as root.
 
 Checks are specific to one address family and run in the control panel's
 network namespace. IPv6 checks use IPv6-only sockets; also check IPv4 if the
@@ -89,6 +103,13 @@ online release check and explicitly confirm downloading the selected
 architecture-specific archive and required verification files. Installation
 requires another confirmation; existing installations are not updated by this
 preview.
+The panel displays the detected system CPU architecture and automatically
+selects the exact matching archive for x86-64, arm64, or i386. If the
+architecture is unsupported or the release has no unique matching archive,
+automatic download is unavailable; no substitute is silently selected.
+32-bit ARM variants require additional compatibility information and are not
+selected automatically. A CPU type match alone does not guarantee a binary
+will run on the system.
 
 ## Checking dnscrypt-proxy configuration
 

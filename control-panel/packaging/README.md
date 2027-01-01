@@ -7,6 +7,7 @@ The build script does not download tools or claim compatibility. It requires:
 - a preinstalled Sharun executable
 - a preinstalled `appimagetool`
 - Qt Wayland and X11 platform plugins available to the build environment
+- matching OpenSSL 3 `libssl.so.3` and `libcrypto.so.3` runtime libraries
 - `rsvg-convert` for the desktop PNG icon
 - optionally, an explicit type-2 runtime via `RUNTIME_FILE`
 
@@ -25,6 +26,10 @@ when it is no longer needed.
 The script bundles the executables and their libraries through Sharun, copies
 desktop metadata, and creates an AppDir. It does not verify the Sharun or
 appimagetool binary supplied by the user.
+Qt loads OpenSSL dynamically, so the script includes the OpenSSL 3 runtime pair
+and refuses a crypto library that differs from Sharun's bundled copy. Set
+`OPENSSL_RUNTIME_DIR` if the compiler's default library directory is not the
+one used for the build. Certificate validation still uses the host trust store.
 
 At runtime, `AppRun` preserves normal-user operation and confines Qt plugin
 searches to the bundled plugins, rather than loading potentially incompatible
