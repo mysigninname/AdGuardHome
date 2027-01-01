@@ -2,9 +2,9 @@
 
 > **Warning:** This preview is incomplete and is for disposable test systems
 > only. Do not use it to manage services on a production system. The privileged
-> installer can read a different archive from the one inspected and can
-> overwrite existing service definitions. Uninstall can remove files belonging
-> to existing installations. Integration changes have not been verified against
+> installer cannot detect every existing installation or roll back failures.
+> Service-manager state and configuration ownership are not fully verified.
+> Integration changes have not been verified against
 > a real AdGuard Home instance and may disrupt DNS. Back up the entire test
 > system before trying system-changing actions.
 
@@ -23,7 +23,7 @@ An optional integration card checks a loopback-only
 AdGuard Home -> dnscrypt-proxy endpoint and can apply or restore upstreams
 through the AdGuard Home API after explicit confirmation.
 
-This is **not yet a complete control panel**. Version-aware dnscrypt-proxy
+This is **not yet a complete control panel**. Safe updates and reinstalls, version-aware dnscrypt-proxy
 settings editing, live resolver-schema discovery, and real cross-distribution
 testing remain incomplete. Installation and configuration actions require
 explicit confirmation and never change system DNS or firewall settings silently.
@@ -88,12 +88,13 @@ this check.
 ## Reviewing optional local integration
 
 The integration card allows a numeric IPv4 or IPv6 loopback address and a local
-port. It checks TCP and UDP availability and sends a small UDP DNS query to test
-reachability. These checks do not reserve ports or change configuration. The
+port. It checks TCP and UDP availability and sends an `example.com` A query to
+the configured endpoint; the endpoint may forward this query to an upstream
+resolver. These checks do not reserve ports or change configuration. The
 separate apply and restore actions change AdGuard Home upstream settings.
 
-A DNS response proves only that a responder is reachable at the configured
-loopback address and port. It does not prove that dnscrypt-proxy is running,
+A matching successful DNS response indicates that a responder answered at the
+configured loopback address and port. It does not prove that dnscrypt-proxy is running,
 that it selected an encrypted upstream, or that AdGuard Home forwards to it.
 The setup review explains that the intended query path is client to AdGuard
 Home to dnscrypt-proxy to the selected resolver. Stopping or removing
@@ -103,8 +104,22 @@ reviewing the resulting behavior.
 
 When a health check succeeds, the card can read the AdGuard Home
 `/control/dns_config` API and replace `upstream_dns` with the loopback endpoint
-after confirmation. It saves the previous `upstream_dns` array locally and can
-restore it through the API. Authentication may be required. The card does not
+after confirmation. It saves the previous `upstream_dns` array in a private
+application-data file, refuses to overwrite a backup, and restores only when
+the API address matches and the current upstreams still match the integration
+endpoint. It refuses to apply if an upstream file or fallback resolvers are
+configured, or if those settings cannot be determined; it does not change them.
+It reads back both applied and restored upstreams, keeping the backup
+if verification fails. An older preview's Qt-settings backup lacks a target
+address and must be inspected privately and restored manually; it is not sent
+automatically. Backups can contain sensitive resolver information.
+
+The address check does not authenticate the server or prove that the same
+instance remains at that address. Changes to upstreams between reading and
+writing the API configuration can be overwritten; avoid concurrent edits. API
+authentication is not implemented, so authenticated instances must be managed
+through their web interface. Failed or timed-out requests may nevertheless have
+changed settings; inspect the AdGuard interface before retrying. The card does not
 implement plaintext fallback; checking the informational fallback option does
 not enable one. Apply/restore is not authoritative until the API response is
 verified and client DNS is tested.
@@ -124,19 +139,60 @@ attempt privilege escalation for log access.
 After a successful local archive inspection and CPU match, the archive card
 offers installation. Installation requires `pkexec` and the installed
 `dns-control-helper`; the GUI does not run a privileged installer directly.
-The helper rechecks that the selected archive is a regular file no larger than
-1 GiB, finds exactly one supported executable in the tar/tar.gz, and writes
+The helper snapshots the selected regular archive (up to 1 GiB) into an
+unlinked root-owned temporary file and requires its SHA-256 digest to match the
+inspected or verified download before extracting from that same snapshot. This
+binds installation to the inspected bytes; it does not authenticate an
+unverified archive. The helper also checks the executable's ELF header and CPU
+type against the host; matching these does not guarantee runtime compatibility.
+The snapshot requires temporary disk space under `/tmp`. The helper finds exactly
+one executable in the tar/tar.gz and writes
 only that executable to `/opt/AdGuardHome` or `/opt/dnscrypt-proxy`. It creates
 a fixed systemd, SysVinit, or OpenRC service definition and enables and starts
-the service. Existing executable files are backed up; configuration directories
-and existing configuration files are not overwritten. A failed executable write
-attempts restoration.
+the service. It refuses to install if the target executable, a previous
+control-panel executable backup, or a same-named init script or common systemd
+unit already exists. The executable and service definition are published
+without replacing existing files. Updates and reinstalls are therefore blocked
+until ownership-aware updates and rollback are implemented. An unsuccessful
+installation can still leave files or service state behind and require manual
+recovery; configuration directories and existing configuration files are not
+overwritten by the installer itself.
+After a successful install and start, the helper records the selected init
+system and hashes of the executable and service definition in a root-owned
+file. If it cannot verify and save this record, it reports an incomplete
+installation even though the service may already have started. Such an
+installation requires manual review and recovery.
+
+Privileged install, uninstall, start, stop, and restart requests share an
+exclusive lock at `/run/dns-control-panel.lock`; a concurrent request is
+refused rather than waiting. The helper requires a secure root-owned `/run`
+and lock file. The lock file is left in place until the system clears `/run`;
+do not remove it while an operation may be running. This does not serialize
+external service-management tools or protect against an interrupted helper.
+
+The helper requires `/opt` and the selected service directory to be root-owned
+directories that are not group- or world-writable and are not symbolic links.
+It refuses installation and removal when these checks fail. This check does
+not establish that an existing installation belongs to the panel.
+
+Before writing installed files, the helper checks the selected init system's
+required tools and secure system directories. dnscrypt-proxy installation also
+requires an existing root-owned, non-group/world-writable regular configuration
+at `/opt/dnscrypt-proxy/dnscrypt-proxy.toml`; the panel does not create one.
+Review its settings, including any plaintext bootstrap or fallback, before
+installing. The preflight does not validate the configuration, identify ownership
+of existing services, verify the active init system, ensure sufficient disk
+space, or guarantee ports are available. It is not a safety guarantee.
+It does not detect service aliases, alternate unit directories, differently
+named services, or a running server without one of the checked files.
 
 The GUI requires confirmation and explains the destination, init system,
 service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system
 DNS or firewall change. A CPU mismatch disables installation. Unverified
 archives remain clearly labeled and are never described as verified, but they
-can be declined or explicitly accepted only by the user. The helper does not
+can be declined or explicitly accepted only by the user. An archive whose
+signature check fails or errors cannot be installed through the archive card.
+The helper does not
 download files, follow archive symlinks or hardlinks, or accept arbitrary
 archive entry paths or shell commands.
 
@@ -157,6 +213,18 @@ and `/opt/dnscrypt-proxy/cache`. It does not search or delete configuration
 elsewhere. The helper does not recursively follow symlinks and does not remove
 other packages or system DNS/firewall settings.
 
+The helper stops on service-manager and file-removal failures rather than
+reporting success; an error can still leave a partially removed service.
+Before stopping a service, it requires a root-owned ownership record from a
+completed installation with the same init system, and matching root-owned
+executable and service definition files. Existing installations and those from
+older previews have no such record and must be managed manually. Modified
+files and incomplete installations are also refused. A failure during uninstall
+can leave partial changes that require manual recovery. The record does not
+verify service-manager overrides or prevent concurrent administrator changes,
+and does not establish ownership of configuration or data. The optional
+data-deletion choice can delete pre-existing files; review them first.
+
 The seccomp helper currently supports x86-64, x86, little-endian ARM and ARM64,
 64-bit RISC-V, little-endian PowerPC64, and s390x. Other architectures fail
 closed. Older kernels or systems that disable user namespaces or seccomp may
@@ -168,11 +236,15 @@ The draft editor opens a user-selected dnscrypt-proxy configuration or the
 official sample for the installed version. It is a plain-text editor, not a
 version-aware settings interface; it does not interpret settings, provide
 resolver guidance, or validate TOML. Select the appropriate official sample
-yourself and use the isolated check separately where possible. That check has
+yourself and open it in the read-only reference pane alongside the draft. The
+panel does not verify the sample's origin or whether it matches the installed
+version. Search either pane for a setting or resolver source; searches wrap,
+and search text is not saved. Use the sample's comments for version-specific
+guidance and use the isolated check separately where possible. That check has
 the limitations described above.
 
-The editor displays the file contents, which may contain secrets. It does not
-log or preview the contents. Input must be a regular UTF-8 file of at most
+Both panes display file contents, which may contain secrets. The panel does not
+log their contents or search text. Input must be a regular UTF-8 file of at most
 1 MiB without NUL bytes; final-component symbolic links are rejected. Saving
 creates a new file with owner-only permissions and never overwrites an existing
 path. It normalizes line endings and Unicode paragraph separators to LF, does
@@ -183,7 +255,7 @@ file may remain at the chosen path. Unsaved edits are discarded only after
 confirmation. Save drafts in a trusted directory and protect them as carefully
 as the original configuration.
 
-## Verified online updates
+## Verified online downloads
 
 The release cards can download the recognized Linux architecture asset from
 the project's latest stable GitHub release after an explicit online check.
@@ -196,10 +268,10 @@ the pinned public key.
 
 Downloaded files are stored in a temporary directory and deleted when the
 control panel exits or the card is destroyed. Users must confirm installation.
-Updating uses the same privileged local installer as offline installation:
-existing executable files are backed up and configuration files are preserved.
-The update restarts the service through the selected init system. No system DNS
-or firewall setting is changed. Network access is required only for this
+The verified-download action uses the same privileged installer as offline
+installation. It refuses existing installations at the checked paths, so it
+cannot currently update or reinstall them. For a new installation it enables
+and starts the service. No system DNS or firewall setting is changed. Network access is required only for this
 download; local status, archive inspection, and configuration management remain
 offline.
 
@@ -224,7 +296,7 @@ archive plus `.minisig`, using `/usr/bin/minisign` and the previous release
 public key pinned from the [official installation guide][dnscrypt-verification].
 This supports the legacy `.minisig` signatures, not the newer `.minisig2`
 signatures. A verified result applies only to the snapshot matching the displayed
-digest; the selected file could change afterward, and offline verification
+digest; installation rejects an archive whose digest has changed, and offline verification
 cannot check whether the key has since been revoked. Verification creates
 unlinked temporary snapshots of the archive and signature; they consume
 temporary disk space until inspection finishes. If the signature or Minisign
@@ -237,7 +309,7 @@ Its fingerprint, `28645AC9776EC4C00BCE2AFC0FE641E7235E2EC6`, matches the
 the executable**, not the archive or any other files in it. Older releases
 signed by another key are not supported. The check uses unlinked temporary
 snapshots of the archive, executable, signature, and public key. As above, the
-selected file may subsequently change and offline verification cannot check for
+installation rejects an archive whose digest has changed and offline verification cannot check for
 key revocation.
 
 A calculated digest alone is not proof of origin or safety. Inspection is not

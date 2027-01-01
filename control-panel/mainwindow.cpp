@@ -39,8 +39,10 @@ MainWindow::MainWindow(QWidget *parent)
     auto *content = new QWidget(this);
     auto *layout = new QVBoxLayout(content);
 
-    auto *intro = new QLabel(tr("Manage existing system services independently. "
-                                "This preview does not install or configure either service."), content);
+    auto *intro = new QLabel(tr("Manage system services independently. Installation, removal, "
+                                "updates, and integration are experimental and may disrupt DNS or "
+                                "leave partial changes and cannot identify every existing installation. Use only on disposable test systems."),
+                             content);
     intro->setWordWrap(true);
     layout->addWidget(intro);
     auto *manager = new QComboBox(content);
@@ -146,6 +148,8 @@ MainWindow::MainWindow(QWidget *parent)
     layout->addWidget(dnscryptRelease);
     connect(manager, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [manager, adguardRelease, dnscryptRelease, detectedBackend](int index) {
+        if (manager->currentIndex() != index)
+            return;
         ServiceBackend backend = detectedBackend;
         if (index == 1)
             backend = backendForInitSystem(InitSystem::Systemd);

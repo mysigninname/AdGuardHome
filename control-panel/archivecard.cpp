@@ -65,6 +65,7 @@ void ArchiveCard::inspect(const QString &path)
         return;
     m_selectedPath = path;
     m_canInstall = false;
+    m_verification.clear();
     m_install->setEnabled(false);
     m_file->setText(tr("Selected file: %1").arg(path));
     m_report->setText(tr("Inspecting locally. No files will be installed or extracted."));
@@ -116,10 +117,9 @@ void ArchiveCard::install()
                                 "Select one explicitly or manage the service separately."));
         return;
     }
-    QString helper = QDir(QCoreApplication::applicationDirPath())
-                         .filePath(QStringLiteral("dns-control-helper"));
+    QString helper = m_backend.privilegedHelper;
     if (!QFileInfo(helper).isExecutable())
-        helper = m_backend.privilegedHelper;
+        helper = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dns-control-helper"));
     if (!QFileInfo(helper).isExecutable()
         || !QFileInfo(m_backend.authorizationProgram).isExecutable()) {
         QMessageBox::warning(this, tr("Authorization unavailable"),
@@ -146,20 +146,27 @@ void ArchiveCard::install()
                              : QStringLiteral("dnscrypt-proxy");
     QMessageBox confirm(QMessageBox::Warning, tr("Confirm local installation"),
                         tr("Install %1 %2 from:\n%3\n\n"
-                           "SHA-256: %4\nArchitecture: %5\n\n"
+                           "SHA-256: %4\nArchitecture: %5\nVerification: %9\n\n"
                            "Planned changes:\n"
                            "- install the executable under %6\n"
-                           "- create or update the %7 service definition\n"
+                           "- create a %7 service definition (no automatic rollback)\n"
                            "- enable the service for boot and start it\n"
                            "- preserve existing configuration files where practical\n"
                            "- make no change to system DNS or firewall rules\n\n"
                            "A snapshot at 127.0.0.1:53 reports %8. "
                            "A conflicting service must be resolved before DNS setup.\n\n"
+                           "After authorization, the helper checks required service-manager tools "
+                           "and directory permissions. dnscrypt-proxy also requires an existing "
+                           "root-owned configuration at /opt/dnscrypt-proxy/dnscrypt-proxy.toml. "
+                           "Installation refuses existing executable, backup, or common service "
+                           "definition paths; updates and reinstallations are not supported yet. "
+                           "These checks cannot establish service ownership, verify configuration, "
+                           "detect every existing installation, or guarantee ports remain available.\n\n"
                            "An unverified archive will not be claimed as verified.")
                             .arg(name,
                                  m_version.isEmpty() ? tr("(version not detected)") : m_version,
                                  m_selectedPath, m_sha256, m_architecture, destination, manager,
-                                 portText(port53)),
+                                 portText(port53), m_verification),
                         QMessageBox::Cancel | QMessageBox::Yes, this);
     confirm.setDefaultButton(QMessageBox::Cancel);
     if (confirm.exec() != QMessageBox::Yes)
@@ -182,11 +189,44 @@ void ArchiveCard::install()
         m_choose->setEnabled(true);
         m_install->setEnabled(m_canInstall);
         if (status == QProcess::NormalExit && code == 0) {
-            m_report->setText(tr("Installation completed. Existing configuration files were not overwritten. "
+            m_report->setText(tr("Installation completed. The installer did not replace existing configuration "
+                                 "files, but the service may modify them when started. "
                                  "Review service status and logs before relying on DNS."));
+        } else if (status == QProcess::NormalExit && code == 65) {
+            m_report->setText(tr("Installation stopped before changing system files: the archive could "
+                                 "not be read, did not match the inspected SHA-256, or was invalid. "
+                                 "Inspect the archive again."));
+        } else if (status == QProcess::NormalExit && code == 78) {
+            m_report->setText(tr("Installation stopped: required system "
+                                 "directories must exist, be root-owned, not be symbolic links, "
+                                 "and not be group- or world-writable."));
+        } else if (status == QProcess::NormalExit && code == 69) {
+            m_report->setText(tr("Installation stopped before changing system files: required "
+                                 "service-manager tools were not found or are not executable."));
+        } else if (status == QProcess::NormalExit && code == 80) {
+            m_report->setText(tr("Installation stopped before changing system files: provide a "
+                                 "root-owned, non-group/world-writable regular configuration at "
+                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Review its settings, "
+                                 "including any plaintext bootstrap or fallback, before retrying."));
+        } else if (status == QProcess::NormalExit && code == 81) {
+            m_report->setText(tr("Installation stopped before changing system files: an executable, "
+                                 "backup, or service definition already exists at a checked path. "
+                                 "This preview cannot safely update or take over an existing installation. "
+                                 "Do not remove existing files without reviewing them."));
+        } else if (status == QProcess::NormalExit && code == 83) {
+            m_report->setText(tr("The service may have been installed and started, but its ownership "
+                                 "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "
+                                 "Review and recover the installation using system tools."));
+        } else if (status == QProcess::NormalExit && (code == 84 || code == 85)) {
+            m_report->setText(code == 84
+                ? tr("Installation did not start: another control-panel service operation is in progress. "
+                     "Wait for it to finish and retry.")
+                : tr("Installation did not start: the control panel could not safely lock "
+                     "/run/dns-control-panel.lock. Check /run and the lock file with an administrator."));
         } else {
-            m_report->setText(tr("Installation was cancelled or failed. No network or DNS settings were changed "
-                                 "by the GUI. Review the service manager and existing installation."));
+            m_report->setText(tr("Installation was cancelled or failed. System files or service state "
+                                 "may already have changed. The GUI did not change system DNS or "
+                                 "firewall settings. Review the service manager and installation."));
         }
         process->deleteLater();
     });
@@ -196,6 +236,7 @@ void ArchiveCard::install()
                        : QStringLiteral("openrc"));
     arguments.append(name);
     arguments.append(m_selectedPath);
+    arguments.append(m_sha256);
     process->start(m_backend.authorizationProgram, arguments);
 }
 
@@ -243,32 +284,37 @@ void ArchiveCard::finish(QProcess *process)
         m_sha256 = report.value(QStringLiteral("sha256")).toString();
         m_architecture = report.value(QStringLiteral("architecture")).toString();
         m_version = version;
-        m_canInstall = report.value(QStringLiteral("cpuTypeMatches")).toBool();
+        m_canInstall = report.value(QStringLiteral("cpuTypeMatches")).toBool()
+            && signature != QLatin1String("failed") && signature != QLatin1String("error");
         m_install->setEnabled(m_canInstall && m_backend.init != InitSystem::Unknown);
         const QString cpu = report.value(QStringLiteral("cpuTypeMatches")).toBool()
                                 ? tr("CPU type and byte order match; this does not guarantee the program will run.")
                                 : tr("CPU type or byte order does not match; do not install this archive.");
         QString verification;
         if (signature == QLatin1String("executable-verified")) {
+            m_verification = tr("AdGuard executable signature verified; archive not verified.");
             verification = tr("EXECUTABLE SIGNATURE VERIFIED for the inspected snapshot using the pinned "
                               "AdGuard release key. THE ARCHIVE AND OTHER FILES ARE UNVERIFIED. "
-                              "The selected file may change after inspection; offline verification cannot "
+                              "Installation requires the same archive digest. Offline verification cannot "
                               "detect key revocation.");
         } else if (signature == QLatin1String("archive-verified")) {
+            m_verification = tr("Archive signature verified.");
             verification = tr("VERIFIED SNAPSHOT: the archive snapshot matching the SHA-256 above was signed "
-                              "with the pinned previous dnscrypt-proxy release key. The selected file may "
-                              "change after inspection. Offline verification cannot detect key revocation.");
+                              "with the pinned previous dnscrypt-proxy release key. Installation requires "
+                              "the same archive digest. Offline verification cannot detect key revocation.");
         } else if (signature == QLatin1String("failed")) {
             verification = tr("SIGNATURE NOT VERIFIED: verification failed or the verifier reported an error. "
                               "Do not use this archive. Check the verifier and obtain a fresh copy and "
                               "signature from the official release source.");
         } else if (signature == QLatin1String("tool-unavailable")) {
+            m_verification = tr("Unverified: verification tool unavailable.");
             verification = m_service == ServiceId::AdGuardHome
                                ? tr("UNVERIFIED: /usr/bin/gpgv is unavailable. Install GnuPG verification "
                                     "tools and inspect again.")
                                : tr("UNVERIFIED: a signature was found, but /usr/bin/minisign is unavailable. "
                                     "Install Minisign and inspect again.");
         } else if (signature == QLatin1String("not-found")) {
+            m_verification = tr("Unverified: no signature found.");
             verification = m_service == ServiceId::AdGuardHome
                                ? tr("UNVERIFIED: no matching AdGuardHome.sig was found in the archive. "
                                     "A digest alone does not establish origin or safety.")

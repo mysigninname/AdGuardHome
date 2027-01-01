@@ -282,13 +282,24 @@ void ServiceCard::runUninstall()
                              tr("The pkexec tool or DNS service helper was not found."));
         return;
     }
+    const QString name = serviceName(m_service);
+    const QString servicePath = m_backend.init == InitSystem::Systemd
+        ? QStringLiteral("/etc/systemd/system/%1.service").arg(name)
+        : QStringLiteral("/etc/init.d/%1").arg(name);
+    const QString directory = m_service == ServiceId::AdGuardHome
+        ? QStringLiteral("/opt/AdGuardHome") : QStringLiteral("/opt/dnscrypt-proxy");
+    const QString configPaths = m_service == ServiceId::AdGuardHome
+        ? QStringLiteral("/opt/AdGuardHome/conf\n/opt/AdGuardHome/data\n/opt/AdGuardHome/AdGuardHome.yaml")
+        : QStringLiteral("/opt/dnscrypt-proxy/dnscrypt-proxy.toml\n/opt/dnscrypt-proxy/cache");
     QMessageBox confirm(QMessageBox::Warning, tr("Confirm service uninstall"),
-                        tr("Uninstall %1 and remove its service definition and installed executable?\n\n"
-                           "Configuration and data are kept by default. If selected below, they are deleted "
-                           "only for the fixed paths managed by this control panel. Existing configuration "
-                           "outside those paths is not deleted.\n\n"
-                           "Stopping or removing this service may interrupt DNS resolution.")
-                            .arg(title()),
+                        tr("Uninstall %1? The helper will stop and disable the service, then remove:\n"
+                           "%2\n%3/%4\n%3/.dns-control-panel-owner\n\n"
+                           "Configuration and data are kept by default. If the option below is selected, "
+                           "these paths are also deleted:\n%5\n\n"
+                           "Uninstall requires a matching ownership record, executable and service definition. "
+                           "Configuration and data may predate this installation. Stopping the service "
+                           "can interrupt DNS resolution.")
+                            .arg(title(), servicePath, directory, name, configPaths),
                         QMessageBox::Cancel | QMessageBox::Yes, this);
     confirm.setDefaultButton(QMessageBox::Cancel);
     auto *deleteConfig = new QCheckBox(tr("Delete configuration and data"), &confirm);
@@ -317,10 +328,34 @@ void ServiceCard::runUninstall()
             QMessageBox::information(this, tr("Uninstall complete"),
                                      tr("The service executable and service definition were removed. "
                                         "Any kept configuration remains in place."));
+        } else if (status == QProcess::NormalExit && code == 78) {
+            QMessageBox::warning(this, tr("Uninstall refused"),
+                                 tr("The /opt or service directory is missing, is a symbolic link, "
+                                    "is not root-owned, or is writable by other users. "
+                                    "No service was stopped or removed."));
+        } else if (status == QProcess::NormalExit && code == 79) {
+            QMessageBox::warning(this, tr("Uninstall refused"),
+                                 tr("A root-owned regular service definition that is not group- or "
+                                    "world-writable was not found "
+                                    "at the expected location, or its parent directories are unsafe. "
+                                    "No service was stopped or removed. Manage the installation "
+                                    "using your system tools."));
+        } else if (status == QProcess::NormalExit && code == 82) {
+            QMessageBox::warning(this, tr("Uninstall refused"),
+                                 tr("A matching ownership record and unchanged executable and service "
+                                    "definition were not found. No service was stopped or removed. "
+                                    "Review and manage this installation with your system tools."));
+        } else if (status == QProcess::NormalExit && (code == 84 || code == 85)) {
+            QMessageBox::warning(this, tr("Uninstall not started"),
+                                 code == 84
+                                     ? tr("Another control-panel service operation is in progress. Wait for it to finish and retry.")
+                                     : tr("The control panel could not safely lock /run/dns-control-panel.lock. "
+                                          "Check /run and the lock file with an administrator."));
         } else {
             QMessageBox::warning(this, tr("Uninstall failed"),
                                  tr("Authorization was cancelled or uninstall failed. "
-                                    "Review the service with your system tools."));
+                                    "Some changes may already have been made. Review the service "
+                                    "definition, executable, and configuration with your system tools."));
         }
         refresh();
     });
@@ -378,7 +413,13 @@ void ServiceCard::runAction(ServiceAction action)
             [this, process](int code, QProcess::ExitStatus status) {
         process->deleteLater();
         setBusy(false);
-        if (status != QProcess::NormalExit || code != 0) {
+        if (status == QProcess::NormalExit && (code == 84 || code == 85)) {
+            QMessageBox::warning(this, tr("Action not started"),
+                                 code == 84
+                                     ? tr("Another control-panel service operation is in progress. Wait for it to finish and retry.")
+                                     : tr("The control panel could not safely lock /run/dns-control-panel.lock. "
+                                          "Check /run and the lock file with an administrator."));
+        } else if (status != QProcess::NormalExit || code != 0) {
             QMessageBox::warning(this, tr("Action failed"),
                                  tr("Authorization was cancelled or the service action failed. "
                                     "Check the service with your system's service manager and try again."));

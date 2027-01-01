@@ -3,6 +3,7 @@
 #include <QDialog>
 
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QCloseEvent;
@@ -22,9 +23,17 @@ private:
     bool confirmDiscard();
     void openFile();
     void saveCopy();
+    void openReference();
+    void findIn(QPlainTextEdit *editor);
 
     QPlainTextEdit *m_editor;
+    QPlainTextEdit *m_reference;
+    QWidget *m_referencePane;
+    QLineEdit *m_search;
     QLabel *m_source;
     QLabel *m_status;
+    QLabel *m_referenceStatus;
+    QLabel *m_searchStatus;
     QPushButton *m_save;
+    QString m_referencePath;
 };

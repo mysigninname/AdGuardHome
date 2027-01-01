@@ -1,5 +1,10 @@
 #include "servicebackend.h"
 
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QtTest>
 
 class ServiceBackendTest : public QObject
@@ -10,6 +15,7 @@ private slots:
     void detect();
     void commands();
     void status();
+    void appImageHelper();
 };
 
 void ServiceBackendTest::detect()
@@ -23,6 +29,38 @@ void ServiceBackendTest::detect()
     QCOMPARE(identifyInit(false, true, QString(), false), InitSystem::Unknown);
     QCOMPARE(identifyInit(false, true, QStringLiteral("/usr/bin/tini"), false), InitSystem::Unknown);
     QCOMPARE(identifyInit(false, false, QStringLiteral("/usr/bin/tini"), false), InitSystem::Unknown);
+}
+
+void ServiceBackendTest::appImageHelper()
+{
+    if (!QFileInfo(QStringLiteral("/usr/bin/systemctl")).isExecutable()
+        && !QFileInfo(QStringLiteral("/bin/systemctl")).isExecutable())
+        QSKIP("A systemctl executable is required for backend detection.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QVERIFY(QDir().mkpath(directory.filePath(QStringLiteral("bin"))));
+    QVERIFY(QDir().mkpath(directory.filePath(QStringLiteral("usr/libexec"))));
+    const QString wrapper = directory.filePath(QStringLiteral("bin/dns-control-helper"));
+    const QString raw = directory.filePath(QStringLiteral("usr/libexec/dns-control-helper"));
+    for (const QString &path : {wrapper, raw}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write("#!/bin/sh\nexit 0\n"), qint64(17));
+        file.close();
+        QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    }
+    const bool wasSet = qEnvironmentVariableIsSet("APPDIR");
+    const QByteArray previous = qgetenv("APPDIR");
+    const auto restore = qScopeGuard([&] {
+        if (wasSet)
+            qputenv("APPDIR", previous);
+        else
+            qunsetenv("APPDIR");
+    });
+    qputenv("APPDIR", QFile::encodeName(directory.path()));
+    QCOMPARE(backendForInitSystem(InitSystem::Systemd).privilegedHelper, wrapper);
+    QVERIFY(QFile::remove(wrapper));
+    QCOMPARE(backendForInitSystem(InitSystem::Systemd).privilegedHelper, raw);
 }
 
 void ServiceBackendTest::commands()

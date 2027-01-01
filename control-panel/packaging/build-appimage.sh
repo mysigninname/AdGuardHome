@@ -76,6 +76,20 @@ for candidate in \
         done
     fi
 done
+
+set --
+for plugin_dir in platforms xcbglintegrations wayland-decoration-client \
+                  wayland-graphics-integration-client wayland-shell-integration; do
+    for plugin in "$APPDIR/usr/plugins/$plugin_dir/"*.so; do
+        if [ -f "$plugin" ]; then
+            set -- "$@" "$plugin"
+        fi
+    done
+done
+if [ "$#" -gt 0 ]; then
+    "$SHARUN" lib4bin --libs-only --with-hooks --dst-dir "$APPDIR" "$@"
+fi
+
 sed "s/@VERSION@/$VERSION/g" "$PANEL/packaging/dns-control-panel.desktop" \
     > "$APPDIR/dns-control-panel.desktop"
 sed "s/@VERSION@/$VERSION/g" "$PANEL/packaging/dns-control-panel.desktop" \

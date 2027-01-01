@@ -1,9 +1,15 @@
 #include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
 #include <QFileInfo>
 #include <QDir>
 #include <QProcess>
+#include <QSysInfo>
+#include <QTemporaryDir>
 #include <QtTest>
 #include <unistd.h>
+
+#include "archivefixture.h"
 
 class PrivilegedHelperTest : public QObject
 {
@@ -12,6 +18,14 @@ class PrivilegedHelperTest : public QObject
 private slots:
     void rejectsInvalidProtocol();
     void failedStopPreservesFiles();
+    void uninstallFailuresPreserveRemainingFiles();
+    void archiveSnapshot();
+    void installPreflight();
+    void installCollisions();
+    void nonSystemdPrerequisites();
+    void ownedUninstall();
+    void ownedUninstallNonSystemd();
+    void operationLock();
 };
 
 void PrivilegedHelperTest::rejectsInvalidProtocol()
@@ -34,20 +48,543 @@ void PrivilegedHelperTest::rejectsInvalidProtocol()
                                         QStringLiteral("not-a-service")}),
              geteuid() == 0 ? 64 : 77);
     QCOMPARE(QProcess::execute(helper, {QStringLiteral("install"),
-                                        QStringLiteral("systemd"),
-                                        QStringLiteral("AdGuardHome"),
-                                        QStringLiteral("/definitely/missing/archive.tar.gz")}),
-             geteuid() == 0 ? 65 : 77);
-    QCOMPARE(QProcess::execute(helper, {QStringLiteral("install"),
                                         QStringLiteral("invalid"),
                                         QStringLiteral("AdGuardHome"),
-                                        QStringLiteral("/definitely/missing/archive.tar.gz")}),
+                                        QStringLiteral("/definitely/missing/archive.tar.gz"),
+                                        QString(64, QLatin1Char('0'))}),
+             geteuid() == 0 ? 64 : 77);
+    QCOMPARE(QProcess::execute(helper, {QStringLiteral("install"),
+                                        QStringLiteral("systemd"),
+                                        QStringLiteral("AdGuardHome"),
+                                        QStringLiteral("/definitely/missing/archive.tar.gz"),
+                                        QStringLiteral("invalid-digest")}),
              geteuid() == 0 ? 64 : 77);
     QCOMPARE(QProcess::execute(helper, {QStringLiteral("uninstall"),
                                         QStringLiteral("systemd"),
                                         QStringLiteral("AdGuardHome"),
                                         QStringLiteral("invalid-choice")}),
              geteuid() == 0 ? 64 : 77);
+}
+
+void PrivilegedHelperTest::installPreflight()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, and a systemctl mount point are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString adguardArchive = directory.filePath(QStringLiteral("adguard.tar.gz"));
+    const QString dnscryptArchive = directory.filePath(QStringLiteral("dnscrypt.tar.gz"));
+    QVERIFY(TestArchive::make(adguardArchive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QVERIFY(TestArchive::make(dnscryptArchive, {{"linux-x86_64/dnscrypt-proxy", TestArchive::elf()}}));
+    const auto digestFile = [](const QString &path) {
+        QFile input(path);
+        if (!input.open(QIODevice::ReadOnly))
+            return QString();
+        return QString::fromLatin1(
+            QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    };
+    const QString adguardDigest = digestFile(adguardArchive);
+    const QString dnscryptDigest = digestFile(dnscryptArchive);
+    QVERIFY(!adguardDigest.isEmpty() && !dnscryptDigest.isEmpty());
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const auto runInstall = [&](const QString &manager, const QString &service,
+                                const QString &archive, const QString &digest) {
+        QProcess process;
+        process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                             QStringLiteral("/"), QStringLiteral("/"),
+                             QStringLiteral("--bind"), directory.path(), QStringLiteral("/opt"),
+                             QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                             QStringLiteral("--dir"), QStringLiteral("/etc/systemd"),
+                             QStringLiteral("--dir"), QStringLiteral("/etc/systemd/system"),
+                             QStringLiteral("--ro-bind"), manager, QStringLiteral("/usr/bin/systemctl"),
+                             QStringLiteral("--"), helper, QStringLiteral("install"),
+                             QStringLiteral("systemd"), service, archive, digest});
+        if (!process.waitForFinished(10000)) {
+            process.kill();
+            process.waitForFinished();
+            return -1;
+        }
+        return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    };
+
+    QCOMPARE(runInstall(QStringLiteral("/dev/null"), QStringLiteral("AdGuardHome"),
+                        QStringLiteral("/opt/adguard.tar.gz"), adguardDigest), 69);
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("AdGuardHome"))));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 80);
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("dnscrypt-proxy"))));
+
+    const QString serviceDirectory = directory.filePath(QStringLiteral("dnscrypt-proxy"));
+    QVERIFY(QDir().mkdir(serviceDirectory));
+    const QString configPath = serviceDirectory + QStringLiteral("/dnscrypt-proxy.toml");
+    QVERIFY(QFile::link(dnscryptArchive, configPath));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 80);
+    QVERIFY(QFile::remove(configPath));
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    const QByteArray contents("server_names = []\n");
+    QCOMPARE(config.write(contents), qint64(contents.size()));
+    config.close();
+    QVERIFY(config.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::WriteGroup));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 80);
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
+    QVERIFY(config.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 0);
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 81);
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QCOMPARE(config.readAll(), contents);
+    config.close();
+
+    QFile failingManager(directory.filePath(QStringLiteral("failing-systemctl")));
+    QVERIFY(failingManager.open(QIODevice::WriteOnly));
+    const QByteArray script("#!/bin/sh\n"
+                            "if [ \"$1\" = daemon-reload ]; then exit 0; fi\nexit 80\n");
+    QCOMPARE(failingManager.write(script), qint64(script.size()));
+    failingManager.close();
+    QVERIFY(failingManager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QCOMPARE(runInstall(failingManager.fileName(), QStringLiteral("AdGuardHome"),
+                        QStringLiteral("/opt/adguard.tar.gz"), adguardDigest), 75);
+    QVERIFY(QFileInfo::exists(directory.filePath(QStringLiteral("AdGuardHome/AdGuardHome"))));
+}
+
+void PrivilegedHelperTest::installCollisions()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, and a systemctl mount point are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("input.tar.gz"));
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QFile input(archive);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    input.close();
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /etc/systemd/system /etc/init.d /opt/AdGuardHome; "
+        "check() { set +e; \"$1\" install systemd AdGuardHome /opt/input.tar.gz \"$2\"; "
+        "code=$?; set -e; test \"$code\" -eq 81; }; "
+        "printf old > /opt/AdGuardHome/AdGuardHome; check \"$1\" \"$2\"; "
+        "test \"$(cat /opt/AdGuardHome/AdGuardHome)\" = old; "
+        "rm /opt/AdGuardHome/AdGuardHome; "
+        "printf backup > /opt/AdGuardHome/AdGuardHome.control-panel.backup; check \"$1\" \"$2\"; "
+        "test \"$(cat /opt/AdGuardHome/AdGuardHome.control-panel.backup)\" = backup; "
+        "rm /opt/AdGuardHome/AdGuardHome.control-panel.backup; "
+        "printf unit > /etc/systemd/system/AdGuardHome.service; check \"$1\" \"$2\"; "
+        "test \"$(cat /etc/systemd/system/AdGuardHome.service)\" = unit; "
+        "rm /etc/systemd/system/AdGuardHome.service; "
+        "ln -s /missing /etc/init.d/AdGuardHome; check \"$1\" \"$2\"; "
+        "test -L /etc/init.d/AdGuardHome; test ! -e /opt/AdGuardHome/AdGuardHome; "
+        "test ! -e /opt/AdGuardHome/conf");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--bind"), directory.path(), QStringLiteral("/opt"),
+                         QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                         QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                         QStringLiteral("/usr/bin/systemctl"), QStringLiteral("--"),
+                         QStringLiteral("/bin/sh"), QStringLiteral("-c"), script,
+                         QStringLiteral("sh"), helper, digest});
+    QVERIFY2(process.waitForFinished(10000), "Isolated collision check did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
+
+void PrivilegedHelperTest::operationLock()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo(QStringLiteral("/usr/bin/flock")).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, flock, and a systemctl mount point are required.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile manager(directory.filePath(QStringLiteral("systemctl")));
+    QVERIFY(manager.open(QIODevice::WriteOnly));
+    const QByteArray managerScript("#!/bin/sh\n"
+                                   "if [ -f /etc/nested-test ]; then\n"
+                                   "  helper=$(cat /etc/helper)\n"
+                                   "  \"$helper\" systemd restart dnscrypt-proxy\n"
+                                   "  printf '%s' \"$?\" > /etc/nested-code\n"
+                                   "fi\n"
+                                   "printf called > /etc/called\nexit 0\n");
+    QCOMPARE(manager.write(managerScript), qint64(managerScript.size()));
+    manager.close();
+    QVERIFY(manager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; touch /run/dns-control-panel.lock; chmod 600 /run/dns-control-panel.lock; "
+        "/usr/bin/flock -x /run/dns-control-panel.lock /bin/sh -c '"
+        "set -e; set +e; \"$1\" systemd start AdGuardHome; code=$?; set -e; test \"$code\" -eq 84; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome keep-config; code=$?; set -e; test \"$code\" -eq 84; "
+        "set +e; \"$1\" install systemd AdGuardHome /missing "
+        "0000000000000000000000000000000000000000000000000000000000000000; "
+        "code=$?; set -e; test \"$code\" -eq 84; test ! -e /etc/called' sh \"$1\"; "
+        "printf '%s' \"$1\" > /etc/helper; touch /etc/nested-test; "
+        "\"$1\" systemd start AdGuardHome; test -e /etc/called; "
+        "test \"$(cat /etc/nested-code)\" -eq 84; rm /etc/called /etc/nested-test; "
+        "chmod 666 /run/dns-control-panel.lock; "
+        "set +e; \"$1\" systemd start AdGuardHome; code=$?; set -e; "
+        "test \"$code\" -eq 85; test ! -e /etc/called; "
+        "rm /run/dns-control-panel.lock; printf safe > /run/other; "
+        "ln -s /run/other /run/dns-control-panel.lock; "
+        "set +e; \"$1\" systemd start AdGuardHome; code=$?; set -e; "
+        "test \"$code\" -eq 85; test \"$(cat /run/other)\" = safe; test ! -e /etc/called; "
+        "rm /run/dns-control-panel.lock; chmod 600 /run/other; "
+        "ln /run/other /run/dns-control-panel.lock; "
+        "set +e; \"$1\" systemd start AdGuardHome; code=$?; set -e; "
+        "test \"$code\" -eq 85; test \"$(cat /run/other)\" = safe; test ! -e /etc/called; "
+        "rm /run/dns-control-panel.lock; chmod 777 /run; "
+        "set +e; \"$1\" systemd start AdGuardHome; code=$?; set -e; "
+        "test \"$code\" -eq 85; test ! -e /run/dns-control-panel.lock; test ! -e /etc/called");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--ro-bind"), manager.fileName(), QStringLiteral("/usr/bin/systemctl"),
+                         QStringLiteral("--"), QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                         script, QStringLiteral("sh"), helper});
+    QVERIFY2(process.waitForFinished(10000), "Isolated lock check did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
+
+void PrivilegedHelperTest::ownedUninstall()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, and a systemctl mount point are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString adguard = directory.filePath(QStringLiteral("adguard.tar.gz"));
+    const QString dnscrypt = directory.filePath(QStringLiteral("dnscrypt.tar.gz"));
+    QVERIFY(TestArchive::make(adguard, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QVERIFY(TestArchive::make(dnscrypt, {{"linux-x86_64/dnscrypt-proxy", TestArchive::elf()}}));
+    const auto digestFile = [](const QString &path) {
+        QFile input(path);
+        if (!input.open(QIODevice::ReadOnly))
+            return QString();
+        return QString::fromLatin1(
+            QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    };
+    const QString adguardDigest = digestFile(adguard);
+    const QString dnscryptDigest = digestFile(dnscrypt);
+    QVERIFY(!adguardDigest.isEmpty() && !dnscryptDigest.isEmpty());
+    QFile manager(directory.filePath(QStringLiteral("manager")));
+    QVERIFY(manager.open(QIODevice::WriteOnly));
+    const QByteArray managerScript("#!/bin/sh\n"
+                                   "printf '%s\\n' \"$1\" >> /etc/manager.log\n"
+                                   "if [ \"$1\" = stop ] && [ -f /etc/fail-stop ]; then exit 1; fi\n"
+                                   "if [ \"$1\" = enable ] && [ -f /etc/sabotage-record ]; then "
+                                   "printf invalid > /opt/dnscrypt-proxy/.dns-control-panel-owner; fi\n"
+                                   "exit 0\n");
+    QCOMPARE(manager.write(managerScript), qint64(managerScript.size()));
+    manager.close();
+    QVERIFY(manager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /etc/systemd/system /etc/init.d /opt/dnscrypt-proxy; "
+        "printf config > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "\"$1\" install systemd AdGuardHome /tmp/adguard.tar.gz \"$2\"; "
+        "test -f /opt/AdGuardHome/.dns-control-panel-owner; "
+        "cp /opt/AdGuardHome/AdGuardHome /tmp/saved-exec; "
+        "cp /etc/systemd/system/AdGuardHome.service /tmp/saved-unit; "
+        "cp /opt/AdGuardHome/.dns-control-panel-owner /tmp/saved-owner; "
+        "printf kept > /opt/AdGuardHome/conf/keep; "
+        "printf backup > /opt/AdGuardHome/AdGuardHome.control-panel.backup; "
+        ": > /etc/manager.log; "
+        "check() { set +e; \"$1\" uninstall \"$2\" AdGuardHome delete-config; "
+        "code=$?; set -e; test \"$code\" -eq 82; test ! -s /etc/manager.log; }; "
+        "printf tamper >> /opt/AdGuardHome/AdGuardHome; check \"$1\" systemd; "
+        "cp /tmp/saved-exec /opt/AdGuardHome/AdGuardHome; "
+        "printf tamper >> /etc/systemd/system/AdGuardHome.service; check \"$1\" systemd; "
+        "cp /tmp/saved-unit /etc/systemd/system/AdGuardHome.service; "
+        "chmod g+w /opt/AdGuardHome/.dns-control-panel-owner; check \"$1\" systemd; "
+        "chmod g-w /opt/AdGuardHome/.dns-control-panel-owner; "
+        "printf invalid > /opt/AdGuardHome/.dns-control-panel-owner; check \"$1\" systemd; "
+        "cp /tmp/saved-owner /opt/AdGuardHome/.dns-control-panel-owner; "
+        "check \"$1\" sysvinit; "
+        "touch /etc/fail-stop; set +e; \"$1\" uninstall systemd AdGuardHome keep-config; "
+        "code=$?; set -e; test \"$code\" -eq 75; rm /etc/fail-stop; "
+        "test -f /opt/AdGuardHome/AdGuardHome; test -f /opt/AdGuardHome/.dns-control-panel-owner; "
+        "\"$1\" uninstall systemd AdGuardHome keep-config; "
+        "test ! -e /opt/AdGuardHome/AdGuardHome; test ! -e /etc/systemd/system/AdGuardHome.service; "
+        "test ! -e /opt/AdGuardHome/.dns-control-panel-owner; test -f /opt/AdGuardHome/conf/keep; "
+        "test \"$(cat /opt/AdGuardHome/AdGuardHome.control-panel.backup)\" = backup; "
+        "\"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
+        "\"$1\" uninstall systemd dnscrypt-proxy delete-config; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "printf config > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; touch /etc/sabotage-record; "
+        "set +e; \"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 83; "
+        ": > /etc/manager.log; set +e; \"$1\" uninstall systemd dnscrypt-proxy keep-config; "
+        "code=$?; set -e; test \"$code\" -eq 82; test ! -s /etc/manager.log; "
+        "test -f /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test -f /etc/systemd/system/dnscrypt-proxy.service");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                         QStringLiteral("--ro-bind"), manager.fileName(), QStringLiteral("/usr/bin/systemctl"),
+                         QStringLiteral("--"), QStringLiteral("/bin/sh"), QStringLiteral("-c"), script,
+                         QStringLiteral("sh"), helper, adguardDigest, dnscryptDigest});
+    QVERIFY2(process.waitForFinished(15000), "Isolated ownership check did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
+
+void PrivilegedHelperTest::ownedUninstallNonSystemd()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || QFileInfo(QStringLiteral("/sbin")).canonicalFilePath() != QLatin1String("/usr/sbin"))
+        QSKIP("Root, bubblewrap, and merged /sbin are required for this fixture.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("input.tar.gz"));
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QFile input(archive);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    input.close();
+    QFile update(directory.filePath(QStringLiteral("update")));
+    QVERIFY(update.open(QIODevice::WriteOnly));
+    const QByteArray updateScript("#!/bin/sh\nprintf '%s\\n' \"$@\" > /etc/update-args\nexit 0\n");
+    QCOMPARE(update.write(updateScript), qint64(updateScript.size()));
+    update.close();
+    QVERIFY(update.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /etc/init.d; "
+        "\"$1\" install \"$2\" AdGuardHome /tmp/input.tar.gz \"$3\"; "
+        "printf kept > /opt/AdGuardHome/conf/keep; "
+        "\"$1\" uninstall \"$2\" AdGuardHome keep-config; "
+        "test ! -e /opt/AdGuardHome/AdGuardHome; test ! -e /etc/init.d/AdGuardHome; "
+        "test ! -e /opt/AdGuardHome/.dns-control-panel-owner; test -f /opt/AdGuardHome/conf/keep; "
+        "if [ \"$2\" = sysvinit ]; then "
+        "test \"$(cat /etc/update-args)\" = \"$(printf '%s\\n' '-f' 'AdGuardHome' 'remove')\"; "
+        "else test \"$(cat /etc/update-args)\" = \"$(printf '%s\\n' delete 'AdGuardHome' default)\"; fi");
+    for (const QString &init : {QStringLiteral("sysvinit"), QStringLiteral("openrc")}) {
+        QProcess process;
+        process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                             QStringLiteral("/"), QStringLiteral("/"),
+                             QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/usr/sbin"),
+                             QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                             QStringLiteral("/usr/sbin/start-stop-daemon"),
+                             QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                             QStringLiteral("/usr/sbin/rc-service"),
+                             QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                             QStringLiteral("/usr/sbin/openrc-run"),
+                             QStringLiteral("--ro-bind"), update.fileName(),
+                             QStringLiteral("/usr/sbin/update-rc.d"),
+                             QStringLiteral("--ro-bind"), update.fileName(),
+                             QStringLiteral("/usr/sbin/rc-update"),
+                             QStringLiteral("--"), QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                             script, QStringLiteral("sh"), helper, init, digest});
+        QVERIFY2(process.waitForFinished(15000), "Isolated init-system ownership check did not finish.");
+        QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+                 process.readAllStandardError().constData());
+    }
+}
+
+void PrivilegedHelperTest::archiveSnapshot()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl")))
+        QSKIP("Root, bubblewrap, and a systemctl mount point are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("input.tar.gz"));
+    const QByteArray executable = TestArchive::elf();
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", executable}}));
+    QFile file(archive);
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const auto runInstall = [&](const QString &expected) {
+        QProcess process;
+        process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                             QStringLiteral("/"), QStringLiteral("/"),
+                             QStringLiteral("--bind"), directory.path(), QStringLiteral("/opt"),
+                             QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                             QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                             QStringLiteral("--dir"), QStringLiteral("/etc/systemd"),
+                             QStringLiteral("--dir"), QStringLiteral("/etc/systemd/system"),
+                             QStringLiteral("--ro-bind"), QStringLiteral("/bin/true"),
+                             QStringLiteral("/usr/bin/systemctl"), QStringLiteral("--"), helper,
+                             QStringLiteral("install"), QStringLiteral("systemd"),
+                             QStringLiteral("AdGuardHome"), QStringLiteral("/opt/input.tar.gz"),
+                             expected});
+        if (!process.waitForFinished(10000)) {
+            process.kill();
+            process.waitForFinished();
+            return -1;
+        }
+        return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    };
+    QCOMPARE(runInstall(QString(64, QLatin1Char('0'))), 65);
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("AdGuardHome"))));
+    QByteArray wrongCpu = executable;
+    wrongCpu[18] = static_cast<char>(183);
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", wrongCpu}}));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString wrongDigest = QString::fromLatin1(
+        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
+    file.close();
+    QCOMPARE(runInstall(wrongDigest), 65);
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("AdGuardHome"))));
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", executable}}));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString restoredDigest = QString::fromLatin1(
+        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
+    file.close();
+    const QString serviceDirectory = directory.filePath(QStringLiteral("AdGuardHome"));
+    QVERIFY(QDir().mkdir(serviceDirectory));
+    QVERIFY(QFile::setPermissions(serviceDirectory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                                    | QFile::WriteGroup | QFile::ExeGroup));
+    QCOMPARE(runInstall(restoredDigest), 78);
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/AdGuardHome")));
+    QVERIFY(QDir().rmdir(serviceDirectory));
+    QCOMPARE(runInstall(restoredDigest), 0);
+    QFile installed(directory.filePath(QStringLiteral("AdGuardHome/AdGuardHome")));
+    QVERIFY(installed.open(QIODevice::ReadOnly));
+    QCOMPARE(installed.readAll(), executable);
+    installed.close();
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Append));
+    QCOMPARE(file.write("changed"), qint64(7));
+    file.close();
+    QCOMPARE(runInstall(restoredDigest), 65);
+    QVERIFY(installed.open(QIODevice::ReadOnly));
+    QCOMPARE(installed.readAll(), executable);
+}
+
+void PrivilegedHelperTest::nonSystemdPrerequisites()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || QFileInfo(QStringLiteral("/sbin")).canonicalFilePath() != QLatin1String("/usr/sbin"))
+        QSKIP("Root, bubblewrap, and merged /sbin are required for this fixture.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The archive fixture is an x86-64 ELF executable.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("input.tar.gz"));
+    QVERIFY(TestArchive::make(archive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
+    QFile input(archive);
+    QVERIFY(input.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(input.readAll(), QCryptographicHash::Sha256).toHex());
+    input.close();
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const auto runInstall = [&](const QString &init, bool withTools) {
+        QStringList args{QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--bind"), directory.path(), QStringLiteral("/opt"),
+                         QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--dir"), QStringLiteral("/etc/init.d"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/usr/sbin")};
+        if (withTools) {
+            const QStringList tools = init == QLatin1String("sysvinit")
+                ? QStringList{QStringLiteral("start-stop-daemon"), QStringLiteral("update-rc.d")}
+                : QStringList{QStringLiteral("rc-service"), QStringLiteral("rc-update"),
+                              QStringLiteral("openrc-run")};
+            for (const QString &tool : tools)
+                args << QStringLiteral("--ro-bind") << QStringLiteral("/bin/true")
+                     << QStringLiteral("/usr/sbin/") + tool;
+        }
+        args << QStringLiteral("--") << helper << QStringLiteral("install") << init
+             << QStringLiteral("AdGuardHome") << QStringLiteral("/opt/input.tar.gz") << digest;
+        QProcess process;
+        process.start(bwrap, args);
+        if (!process.waitForFinished(10000)) {
+            process.kill();
+            process.waitForFinished();
+            return -1;
+        }
+        return process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
+    };
+    QCOMPARE(runInstall(QStringLiteral("sysvinit"), false), 69);
+    QCOMPARE(runInstall(QStringLiteral("openrc"), false), 69);
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("AdGuardHome"))));
+    QCOMPARE(runInstall(QStringLiteral("sysvinit"), true), 0);
+    QVERIFY(QFile::remove(directory.filePath(QStringLiteral("AdGuardHome/AdGuardHome"))));
+    QVERIFY(QFile::remove(directory.filePath(QStringLiteral("AdGuardHome/.dns-control-panel-owner"))));
+    QCOMPARE(runInstall(QStringLiteral("openrc"), true), 0);
 }
 
 void PrivilegedHelperTest::failedStopPreservesFiles()
@@ -77,19 +614,95 @@ void PrivilegedHelperTest::failedStopPreservesFiles()
         "printf executable > /opt/AdGuardHome/AdGuardHome; "
         "cp /bin/false /etc/init.d/AdGuardHome; "
         "set +e; \"$1\" uninstall systemd AdGuardHome keep-config; code=$?; set -e; "
-        "test \"$code\" -eq 75; "
+        "test \"$code\" -eq 82; "
         "test \"$(cat /etc/systemd/system/AdGuardHome.service)\" = unit; "
         "test \"$(cat /opt/AdGuardHome/AdGuardHome)\" = executable; "
         "set +e; \"$1\" uninstall sysvinit AdGuardHome keep-config; code=$?; set -e; "
-        "test \"$code\" -eq 75; test -f /etc/init.d/AdGuardHome; "
+        "test \"$code\" -eq 82; test -f /etc/init.d/AdGuardHome; "
         "test \"$(cat /opt/AdGuardHome/AdGuardHome)\" = executable");
     QProcess process;
     process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
                          QStringLiteral("/"), QStringLiteral("/"),
                          QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
                          QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
                          QStringLiteral("--ro-bind"), QStringLiteral("/bin/false"),
                          QStringLiteral("/usr/bin/systemctl"), QStringLiteral("--"),
+                         QStringLiteral("/bin/sh"), QStringLiteral("-c"), script,
+                         QStringLiteral("sh"), helper});
+    QVERIFY2(process.waitForFinished(10000), "Isolated uninstall check did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
+
+void PrivilegedHelperTest::uninstallFailuresPreserveRemainingFiles()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo::exists(QStringLiteral("/usr/bin/systemctl"))
+        || !QFileInfo::exists(QStringLiteral("/usr/sbin/update-rc.d")))
+        QSKIP("Root, bubblewrap, and service-manager mount points are required.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile manager(directory.filePath(QStringLiteral("systemctl")));
+    QVERIFY(manager.open(QIODevice::WriteOnly));
+    const QByteArray managerScript("#!/bin/sh\n"
+                                   "touch /etc/systemctl-called\n"
+                                   "if [ \"$1\" = daemon-reload ] && [ -f /etc/fail-reload ]; "
+                                   "then exit 1; fi\nexit 0\n");
+    QCOMPARE(manager.write(managerScript), qint64(managerScript.size()));
+    manager.close();
+    QVERIFY(manager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QFile updateManager(directory.filePath(QStringLiteral("update-rc.d")));
+    QVERIFY(updateManager.open(QIODevice::WriteOnly));
+    const QByteArray updateScript("#!/bin/sh\nprintf '%s\\n' \"$@\" > /etc/update-args\n"
+                                  "if [ -f /etc/fail-update ]; then exit 1; fi\nexit 0\n");
+    QCOMPARE(updateManager.write(updateScript), qint64(updateScript.size()));
+    updateManager.close();
+    QVERIFY(updateManager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /etc/systemd/system /etc/init.d /opt/other/conf; "
+        "printf config > /opt/other/conf/keep; printf executable > /opt/other/AdGuardHome; "
+        "ln -s other /opt/AdGuardHome; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 78; test ! -e /etc/systemctl-called; "
+        "test -f /opt/other/AdGuardHome; test -f /opt/other/conf/keep; "
+        "rm /opt/AdGuardHome; mv /opt/other /opt/AdGuardHome; "
+        "chmod g+w /opt/AdGuardHome; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 78; test ! -e /etc/systemctl-called; "
+        "test -f /opt/AdGuardHome/AdGuardHome; test -f /opt/AdGuardHome/conf/keep; "
+        "chmod g-w /opt/AdGuardHome; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 82; test ! -e /etc/systemctl-called; "
+        "test -f /opt/AdGuardHome/AdGuardHome; test -f /opt/AdGuardHome/conf/keep; "
+        "printf unit > /etc/systemd/system/AdGuardHome.service; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 82; test ! -e /etc/systemctl-called; "
+        "printf invalid > /opt/AdGuardHome/.dns-control-panel-owner; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 82; test ! -e /etc/systemctl-called; "
+        "rm /opt/AdGuardHome/.dns-control-panel-owner; "
+        "ln -s /etc/systemd/system/AdGuardHome.service /opt/AdGuardHome/.dns-control-panel-owner; "
+        "set +e; \"$1\" uninstall systemd AdGuardHome delete-config; code=$?; set -e; "
+        "test \"$code\" -eq 82; test ! -e /etc/systemctl-called; "
+        "test -f /opt/AdGuardHome/AdGuardHome; test -f /opt/AdGuardHome/conf/keep; "
+        "test -f /etc/systemd/system/AdGuardHome.service");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                         QStringLiteral("/"), QStringLiteral("/"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/etc"),
+                         QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                         QStringLiteral("--ro-bind"), manager.fileName(), QStringLiteral("/usr/bin/systemctl"),
+                         QStringLiteral("--ro-bind"), updateManager.fileName(),
+                         QStringLiteral("/usr/sbin/update-rc.d"), QStringLiteral("--"),
                          QStringLiteral("/bin/sh"), QStringLiteral("-c"), script,
                          QStringLiteral("sh"), helper});
     QVERIFY2(process.waitForFinished(10000), "Isolated uninstall check did not finish.");

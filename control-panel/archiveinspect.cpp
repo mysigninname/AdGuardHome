@@ -172,6 +172,13 @@ ArchiveInspection inspectArchive(const QString &path, ServiceId service, const Q
         ::close(fd);
         return failure(QStringLiteral("Cannot read the selected file."));
     }
+    return inspectArchiveFile(file, service, hostArchitecture, path);
+}
+
+ArchiveInspection inspectArchiveFile(QFile &file, ServiceId service,
+                                     const QString &hostArchitecture, const QString &fileName)
+{
+    const int fd = file.handle();
     struct stat before {};
     if (::fstat(fd, &before) != 0 || !S_ISREG(before.st_mode) || before.st_size <= 0
         || before.st_size > maxArchiveSize)
@@ -243,7 +250,7 @@ ArchiveInspection inspectArchive(const QString &path, ServiceId service, const Q
     if (service == ServiceId::DnscryptProxy) {
         const auto match = QRegularExpression(
             QStringLiteral("^dnscrypt-proxy-linux_[A-Za-z0-9_]+-([0-9]+\\.[0-9]+\\.[0-9]+(?:[-.][A-Za-z0-9.]+)?)\\.tar(?:\\.gz)?$"))
-                               .match(QFileInfo(path).fileName());
+                               .match(QFileInfo(fileName).fileName());
         if (match.hasMatch())
             result.version = match.captured(1);
     }

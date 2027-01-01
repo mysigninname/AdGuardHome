@@ -32,6 +32,7 @@ private:
     QString m_sha256;
     QString m_architecture;
     QString m_version;
+    QString m_verification;
     bool m_canInstall = false;
     QByteArray m_output;
     bool m_timedOut = false;

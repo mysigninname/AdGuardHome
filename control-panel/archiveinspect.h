@@ -4,6 +4,8 @@
 
 #include <QString>
 
+class QFile;
+
 struct ArchiveInspection {
     bool ok = false;
     QString error;
@@ -16,3 +18,6 @@ struct ArchiveInspection {
 
 ArchiveInspection inspectArchive(const QString &path, ServiceId service,
                                  const QString &hostArchitecture);
+ArchiveInspection inspectArchiveFile(QFile &file, ServiceId service,
+                                     const QString &hostArchitecture,
+                                     const QString &fileName = {});

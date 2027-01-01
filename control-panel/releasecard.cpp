@@ -51,8 +51,8 @@ int compareStableVersions(const QString &left, const QString &right, bool &compa
 ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString &source, QWidget *parent)
     : QGroupBox(name, parent), m_apiUrl(apiUrl), m_result(new QLabel(tr("Not checked."), this)),
       m_button(new QPushButton(tr("Check latest release online"), this)),
-      m_download(new QPushButton(tr("Download and verify update"), this)),
-      m_update(new QPushButton(tr("Install verified update…"), this)),
+      m_download(new QPushButton(tr("Download and verify release"), this)),
+      m_update(new QPushButton(tr("Install verified download…"), this)),
       m_network(new QNetworkAccessManager(this)),
       m_temp(QDir::tempPath() + QStringLiteral("/dns-control-update-XXXXXX")),
       m_backend(detectServiceBackend()),
@@ -184,6 +184,7 @@ void ReleaseCard::check()
                 m_signatureUrl.clear();
                 m_signatureName.clear();
                 m_downloadReady = false;
+                m_archiveDigest.clear();
                 m_update->setEnabled(false);
                 const QString arch = QSysInfo::buildCpuArchitecture();
                 const QString adguardArch = arch == QLatin1String("x86_64") ? QStringLiteral("amd64")
@@ -248,6 +249,7 @@ void ReleaseCard::download()
     m_download->setEnabled(false);
     m_update->setEnabled(false);
     m_downloadReady = false;
+    m_archiveDigest.clear();
     m_downloadingSignature = false;
     m_redirects = 0;
     m_downloadData.clear();
@@ -332,6 +334,12 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
             reply->deleteLater();
             return;
         }
+        if (sha != m_archiveDigest) {
+            m_result->setText(tr("The downloaded archive changed before signature verification."));
+            m_download->setEnabled(true);
+            reply->deleteLater();
+            return;
+        }
         SignatureStatus status = verifyDnscryptSignature(m_tempArchive, sha,
                                                          QStringLiteral("/usr/bin/minisign"));
         if (status != SignatureStatus::Verified) {
@@ -342,7 +350,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         }
         m_downloadReady = true;
         m_update->setEnabled(m_backend.init != InitSystem::Unknown);
-        m_result->setText(tr("Verified update: %1\nSHA-256: %2\nDNSCrypt signature verified "
+        m_result->setText(tr("Verified download: %1\nSHA-256: %2\nDNSCrypt signature verified "
                              "for this downloaded snapshot.")
                               .arg(m_assetName, sha));
         reply->deleteLater();
@@ -374,6 +382,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         reply->deleteLater();
         return;
     }
+    m_archiveDigest = sha;
     if (m_dnscrypt) {
         if (m_signatureUrl.isEmpty()) {
             m_result->setText(tr("No matching official Minisign signature is available for this asset."));
@@ -398,7 +407,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
     }
     m_downloadReady = true;
     m_update->setEnabled(m_backend.init != InitSystem::Unknown);
-    m_result->setText(tr("Verified update: %1\nSHA-256: %2\nAdGuard executable signature verified "
+    m_result->setText(tr("Verified download: %1\nSHA-256: %2\nAdGuard executable signature verified "
                          "for this downloaded snapshot.")
                           .arg(m_assetName, sha));
     reply->deleteLater();
@@ -413,20 +422,23 @@ void ReleaseCard::update()
                              tr("Identify a supported active service manager before installing an update."));
         return;
     }
-    QString helper = QDir(QCoreApplication::applicationDirPath())
-                         .filePath(QStringLiteral("dns-control-helper"));
+    QString helper = m_backend.privilegedHelper;
     if (!QFileInfo(helper).isExecutable())
-        helper = m_backend.privilegedHelper;
+        helper = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dns-control-helper"));
     if (!QFileInfo(helper).isExecutable()
         || !QFileInfo(m_backend.authorizationProgram).isExecutable()) {
         QMessageBox::warning(this, tr("Authorization unavailable"),
                              tr("The privileged helper or pkexec is unavailable."));
         return;
     }
-    QMessageBox confirm(QMessageBox::Warning, tr("Confirm verified update"),
+    QMessageBox confirm(QMessageBox::Warning, tr("Confirm verified installation"),
                         tr("Install %1 as %2 from the verified official download:\n%3\n\n"
-                           "The existing executable is backed up; configuration files are preserved. "
-                           "The service definition is updated and the service restarted. "
+                           "This preview refuses to overwrite an existing executable, backup, or common "
+                           "service definition, so updating an existing installation is not supported. "
+                           "For a new installation, configuration files are preserved and the helper "
+                           "checks selected prerequisites, but cannot detect every existing installation "
+                           "or guarantee port availability. dnscrypt-proxy "
+                           "requires an existing root-owned configuration. "
                            "No system DNS or firewall settings are changed.")
                             .arg(m_latestVersion,
                                  m_dnscrypt ? QStringLiteral("dnscrypt-proxy")
@@ -438,7 +450,7 @@ void ReleaseCard::update()
         return;
     m_update->setEnabled(false);
     m_download->setEnabled(false);
-    m_result->setText(tr("Requesting authorization and installing the verified update…"));
+    m_result->setText(tr("Requesting authorization and installing the verified download…"));
     auto *process = new QProcess(this);
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart)
@@ -451,10 +463,42 @@ void ReleaseCard::update()
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
             [this, process](int code, QProcess::ExitStatus status) {
         if (status == QProcess::NormalExit && code == 0) {
-            m_result->setText(tr("Verified update installation completed. Existing configuration was preserved."));
+            m_result->setText(tr("Verified files were installed. The installer did not replace existing "
+                                 "configuration, but the service may modify it when started."));
+        } else if (status == QProcess::NormalExit && code == 65) {
+            m_result->setText(tr("Update stopped before changing system files: the archive could not be "
+                                 "read, did not match the verified SHA-256, or was invalid. "
+                                 "Download and verify it again."));
+        } else if (status == QProcess::NormalExit && code == 78) {
+            m_result->setText(tr("Update stopped: required system "
+                                 "directories must exist, be root-owned, not be symbolic links, "
+                                 "and not be group- or world-writable."));
+        } else if (status == QProcess::NormalExit && code == 69) {
+            m_result->setText(tr("Update stopped before changing system files: required "
+                                 "service-manager tools were not found or are not executable."));
+        } else if (status == QProcess::NormalExit && code == 80) {
+            m_result->setText(tr("Update stopped before changing system files: provide a "
+                                 "root-owned, non-group/world-writable regular configuration at "
+                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Review its settings, "
+                                 "including any plaintext bootstrap or fallback, before retrying."));
+        } else if (status == QProcess::NormalExit && code == 81) {
+            m_result->setText(tr("Installation stopped before changing system files: an executable, "
+                                 "backup, or service definition already exists at a checked path. "
+                                 "This preview cannot safely update or take over an existing installation. "
+                                 "Do not remove existing files without reviewing them."));
+        } else if (status == QProcess::NormalExit && code == 83) {
+            m_result->setText(tr("The service may have been installed and started, but its ownership "
+                                 "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "
+                                 "Review and recover the installation using system tools."));
+        } else if (status == QProcess::NormalExit && (code == 84 || code == 85)) {
+            m_result->setText(code == 84
+                ? tr("Installation did not start: another control-panel service operation is in progress. "
+                     "Wait for it to finish and retry.")
+                : tr("Installation did not start: the control panel could not safely lock "
+                     "/run/dns-control-panel.lock. Check /run and the lock file with an administrator."));
         } else {
-            m_result->setText(tr("The update was cancelled or failed. Existing executable and configuration "
-                                 "may remain unchanged."));
+            m_result->setText(tr("The update was cancelled or failed. System files or service state may "
+                                 "already have changed. Review the service manager and installation."));
         }
         m_download->setEnabled(true);
         m_update->setEnabled(m_downloadReady);
@@ -467,6 +511,7 @@ void ReleaseCard::update()
     arguments.append(m_dnscrypt ? QStringLiteral("dnscrypt-proxy")
                                 : QStringLiteral("AdGuardHome"));
     arguments.append(m_tempArchive);
+    arguments.append(m_archiveDigest);
     process->start(m_backend.authorizationProgram, arguments);
 }
 

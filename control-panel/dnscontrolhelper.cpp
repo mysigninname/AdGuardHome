@@ -5,14 +5,23 @@
 #include <fcntl.h>
 #include <limits>
 #include <cstdlib>
+#include <string>
 #include <vector>
 #include <archive.h>
 #include <archive_entry.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <ftw.h>
+
+#include <QByteArray>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QSysInfo>
+
+#include "archiveinspect.h"
 
 namespace {
 const char *adguardName = "AdGuardHome";
@@ -122,13 +131,60 @@ bool safeArchivePath(const char *path)
     return ::strcmp(path, ".") != 0;
 }
 
-bool isRegularArchive(const char *path)
+bool validDigest(const char *digest)
 {
+    if (!digest || ::strlen(digest) != 64)
+        return false;
+    for (const char *p = digest; *p; ++p) {
+        if (!(*p >= '0' && *p <= '9') && !(*p >= 'a' && *p <= 'f'))
+            return false;
+    }
+    return true;
+}
+
+bool snapshotArchive(const char *path, const char *expectedDigest, QFile &snapshot)
+{
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return false;
+    QFile source;
+    if (!source.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return false;
+    }
     struct stat info {};
-    return ::lstat(path, &info) == 0 && S_ISREG(info.st_mode)
-        && (info.st_mode & 0777) != 0
-        && info.st_size >= 0
-        && info.st_size <= static_cast<off_t>(1024LL * 1024 * 1024);
+    constexpr qint64 limit = 1024LL * 1024 * 1024;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_size <= 0 || info.st_size > limit)
+        return false;
+    char name[] = "/tmp/dns-control-archive.XXXXXX";
+    const int snapshotFd = ::mkstemp(name);
+    if (snapshotFd < 0)
+        return false;
+    if (::unlink(name) != 0) {
+        ::close(snapshotFd);
+        return false;
+    }
+    if (!snapshot.open(snapshotFd, QIODevice::ReadWrite, QFileDevice::AutoCloseHandle)) {
+        ::close(snapshotFd);
+        return false;
+    }
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 copied = 0;
+    while (true) {
+        const QByteArray chunk = source.read(32768);
+        if (chunk.isEmpty()) {
+            if (source.error() != QFileDevice::NoError)
+                return false;
+            break;
+        }
+        copied += chunk.size();
+        if (copied > limit || snapshot.write(chunk) != chunk.size())
+            return false;
+        hash.addData(chunk);
+    }
+    return copied == info.st_size && hash.result().toHex() == QByteArray(expectedDigest)
+        && snapshot.flush() && snapshot.seek(0);
 }
 
 bool mkdirFixed(const char *path, mode_t mode)
@@ -142,15 +198,150 @@ bool mkdirFixed(const char *path, mode_t mode)
     return false;
 }
 
+bool secureDirectory(const char *path)
+{
+    struct stat info {};
+    return ::lstat(path, &info) == 0 && S_ISDIR(info.st_mode)
+        && info.st_uid == 0 && (info.st_mode & 0022) == 0;
+}
+
+class OperationLock
+{
+public:
+    OperationLock()
+    {
+        const int directory = ::open("/run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (directory < 0)
+            return;
+        struct stat info {};
+        if (::fstat(directory, &info) == 0 && S_ISDIR(info.st_mode)
+            && info.st_uid == 0 && (info.st_mode & 0022) == 0) {
+            m_fd = ::openat(directory, "dns-control-panel.lock",
+                            O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);
+        }
+        ::close(directory);
+        if (m_fd < 0 || ::fstat(m_fd, &info) != 0 || !S_ISREG(info.st_mode)
+            || info.st_uid != 0 || (info.st_mode & 0077) != 0 || info.st_nlink != 1)
+            return;
+        int result;
+        do {
+            result = ::flock(m_fd, LOCK_EX | LOCK_NB);
+        } while (result != 0 && errno == EINTR);
+        if (result == 0)
+            m_result = 0;
+        else if (errno == EWOULDBLOCK || errno == EAGAIN)
+            m_result = 84;
+    }
+
+    ~OperationLock() { if (m_fd >= 0) ::close(m_fd); }
+    int result() const { return m_result; }
+    OperationLock(const OperationLock &) = delete;
+    OperationLock &operator=(const OperationLock &) = delete;
+
+private:
+    int m_fd = -1;
+    int m_result = 85;
+};
+
+bool validService(const char *service)
+{
+    return ::strcmp(service, adguardName) == 0 || ::strcmp(service, dnscryptName) == 0;
+}
+
+bool validInit(const char *init)
+{
+    return ::strcmp(init, "systemd") == 0 || ::strcmp(init, "sysvinit") == 0
+        || ::strcmp(init, "openrc") == 0;
+}
+
+bool secureRegularFile(const char *path)
+{
+    struct stat info {};
+    return ::lstat(path, &info) == 0 && S_ISREG(info.st_mode)
+        && info.st_uid == 0 && (info.st_mode & 0022) == 0;
+}
+
+bool pathAbsent(const char *path)
+{
+    struct stat info {};
+    return ::lstat(path, &info) != 0 && errno == ENOENT;
+}
+
+bool installPathsAvailable(const char *service)
+{
+    const bool adguard = ::strcmp(service, adguardName) == 0;
+    const char *owner = adguard ? "/opt/AdGuardHome/.dns-control-panel-owner"
+                                : "/opt/dnscrypt-proxy/.dns-control-panel-owner";
+    const char *executable = adguard ? "/opt/AdGuardHome/AdGuardHome"
+                                     : "/opt/dnscrypt-proxy/dnscrypt-proxy";
+    const char *backup = adguard ? "/opt/AdGuardHome/AdGuardHome.control-panel.backup"
+                                 : "/opt/dnscrypt-proxy/dnscrypt-proxy.control-panel.backup";
+    const char *initScript = adguard ? "/etc/init.d/AdGuardHome" : "/etc/init.d/dnscrypt-proxy";
+    const char *etcUnit = adguard ? "/etc/systemd/system/AdGuardHome.service"
+                                  : "/etc/systemd/system/dnscrypt-proxy.service";
+    const char *runUnit = adguard ? "/run/systemd/system/AdGuardHome.service"
+                                  : "/run/systemd/system/dnscrypt-proxy.service";
+    const char *usrUnit = adguard ? "/usr/lib/systemd/system/AdGuardHome.service"
+                                  : "/usr/lib/systemd/system/dnscrypt-proxy.service";
+    const char *libUnit = adguard ? "/lib/systemd/system/AdGuardHome.service"
+                                  : "/lib/systemd/system/dnscrypt-proxy.service";
+    return pathAbsent(owner) && pathAbsent(executable) && pathAbsent(backup) && pathAbsent(initScript)
+        && pathAbsent(etcUnit) && pathAbsent(runUnit) && pathAbsent(usrUnit)
+        && pathAbsent(libUnit);
+}
+
+int installPrerequisites(const char *init, const char *service)
+{
+    if (!secureDirectory("/opt") || !secureDirectory("/etc"))
+        return 78;
+    if (::strcmp(init, "systemd") == 0) {
+        if (!isRegularExecutable(systemctl()))
+            return 69;
+        if (!secureDirectory("/etc/systemd") || !secureDirectory("/etc/systemd/system"))
+            return 78;
+    } else if (::strcmp(init, "sysvinit") == 0) {
+        if (!isRegularExecutable("/usr/sbin/update-rc.d")
+            || !isRegularExecutable("/sbin/start-stop-daemon"))
+            return 69;
+        if (!secureDirectory("/etc/init.d") || !secureDirectory("/run"))
+            return 78;
+    } else if (::strcmp(init, "openrc") == 0) {
+        if (!isRegularExecutable(rcService())
+            || !fixedExecutable("/sbin/rc-update", "/usr/sbin/rc-update")
+            || !isRegularExecutable("/sbin/openrc-run"))
+            return 69;
+        if (!secureDirectory("/etc/init.d") || !secureDirectory("/run"))
+            return 78;
+    } else {
+        return 64;
+    }
+
+    const char *directory = ::strcmp(service, adguardName) == 0
+                                ? "/opt/AdGuardHome" : "/opt/dnscrypt-proxy";
+    struct stat info {};
+    if (::lstat(directory, &info) == 0) {
+        if (!secureDirectory(directory))
+            return 78;
+    } else if (errno != ENOENT) {
+        return 78;
+    }
+    if (::strcmp(service, dnscryptName) == 0
+        && !secureRegularFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml"))
+        return 80;
+    if (!installPathsAvailable(service))
+        return 81;
+    return 0;
+}
+
 bool writeFileFixed(const char *path, const void *data, size_t size, mode_t mode)
 {
-    char temp[] = "/tmp/dns-control-file.XXXXXX";
-    const int fd = ::mkstemp(temp);
+    std::string temp = std::string(path) + ".tmp.XXXXXX";
+    const int fd = ::mkstemp(temp.data());
     if (fd < 0)
         return false;
     if (::fchmod(fd, mode) != 0) {
         ::close(fd);
-        ::unlink(temp);
+        ::unlink(temp.c_str());
         return false;
     }
     size_t written = 0;
@@ -166,23 +357,27 @@ bool writeFileFixed(const char *path, const void *data, size_t size, mode_t mode
     }
     if (written != size || ::fsync(fd) != 0) {
         ::close(fd);
-        ::unlink(temp);
+        ::unlink(temp.c_str());
         return false;
     }
     if (::close(fd) != 0) {
-        ::unlink(temp);
+        ::unlink(temp.c_str());
         return false;
     }
-    if (::rename(temp, path) != 0) {
-        ::unlink(temp);
+    if (::link(temp.c_str(), path) != 0) {
+        ::unlink(temp.c_str());
         return false;
     }
-    return true;
+    return ::unlink(temp.c_str()) == 0;
 }
 
-bool writeText(const char *path, const char *text)
+bool writeService(const char *path, const char *text, QByteArray &digest)
 {
-    return writeFileFixed(path, text, ::strlen(text), 0644);
+    const QByteArray contents(text);
+    if (!writeFileFixed(path, contents.constData(), contents.size(), 0644))
+        return false;
+    digest = QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex();
+    return true;
 }
 
 bool writeExecutable(const char *path, const void *data, size_t size)
@@ -190,14 +385,21 @@ bool writeExecutable(const char *path, const void *data, size_t size)
     return writeFileFixed(path, data, size, 0755);
 }
 
-bool extractExecutable(const char *archivePath, const char *name,
+bool extractExecutable(const char *archivePath, const char *expectedDigest, const char *name,
                        std::vector<unsigned char> &output)
 {
-    if (!isRegularArchive(archivePath))
+    QFile snapshot;
+    if (!snapshotArchive(archivePath, expectedDigest, snapshot))
         return false;
-    const int fd = ::open(archivePath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0)
+    const ServiceId service = ::strcmp(name, adguardName) == 0
+                                  ? ServiceId::AdGuardHome : ServiceId::DnscryptProxy;
+    const ArchiveInspection inspection =
+        inspectArchiveFile(snapshot, service, QSysInfo::currentCpuArchitecture());
+    if (!inspection.ok || !inspection.cpuTypeMatches
+        || inspection.sha256.toLatin1() != QByteArray(expectedDigest)
+        || ::lseek(snapshot.handle(), 0, SEEK_SET) < 0)
         return false;
+    const int fd = snapshot.handle();
 
     archive *reader = archive_read_new();
     if (!reader
@@ -206,7 +408,6 @@ bool extractExecutable(const char *archivePath, const char *name,
         || archive_read_open_fd(reader, fd, 32768) != ARCHIVE_OK) {
         if (reader)
             archive_read_free(reader);
-        ::close(fd);
         return false;
     }
 
@@ -217,7 +418,6 @@ bool extractExecutable(const char *archivePath, const char *name,
         const char *entryPath = archive_entry_pathname(entry);
         if (!safeArchivePath(entryPath)) {
             archive_read_free(reader);
-            ::close(fd);
             return false;
         }
         const char *slash = ::strrchr(entryPath, '/');
@@ -231,7 +431,6 @@ bool extractExecutable(const char *archivePath, const char *name,
             || archive_entry_size(entry) <= 0
             || archive_entry_size(entry) > 256LL * 1024 * 1024) {
             archive_read_free(reader);
-            ::close(fd);
             return false;
         }
         char buffer[32768];
@@ -239,46 +438,17 @@ bool extractExecutable(const char *archivePath, const char *name,
         while ((count = archive_read_data(reader, buffer, sizeof(buffer))) > 0) {
             if (output.size() + static_cast<size_t>(count) > 256LL * 1024 * 1024) {
                 archive_read_free(reader);
-                ::close(fd);
                 return false;
             }
             output.insert(output.end(), buffer, buffer + count);
         }
         if (count < 0) {
             archive_read_free(reader);
-            ::close(fd);
             return false;
         }
     }
     archive_read_free(reader);
-    ::close(fd);
     return result == ARCHIVE_EOF && matches == 1 && output.size() >= 64;
-}
-
-bool backupExisting(const char *path)
-{
-    struct stat info {};
-    if (::lstat(path, &info) != 0)
-        return errno == ENOENT;
-    if (!S_ISREG(info.st_mode))
-        return false;
-    char backup[128];
-    std::snprintf(backup, sizeof(backup), "%s.control-panel.backup", path);
-    ::unlink(backup);
-    return ::rename(path, backup) == 0;
-}
-
-bool restoreBackup(const char *path)
-{
-    char backup[128];
-    std::snprintf(backup, sizeof(backup), "%s.control-panel.backup", path);
-    struct stat info {};
-    if (::lstat(backup, &info) != 0)
-        return true;
-    if (!S_ISREG(info.st_mode))
-        return false;
-    ::unlink(path);
-    return ::rename(backup, path) == 0;
 }
 
 int removeTreeCallback(const char *path, const struct stat *, int type, struct FTW *)
@@ -298,12 +468,159 @@ bool removeFixedTree(const char *path)
     return ::nftw(path, removeTreeCallback, 20, FTW_DEPTH | FTW_PHYS | FTW_MOUNT) == 0;
 }
 
+bool unlinkIfPresent(const char *path)
+{
+    return ::unlink(path) == 0 || errno == ENOENT;
+}
+
+const char *ownerPath(const char *service)
+{
+    return ::strcmp(service, adguardName) == 0
+        ? "/opt/AdGuardHome/.dns-control-panel-owner"
+        : "/opt/dnscrypt-proxy/.dns-control-panel-owner";
+}
+
+const char *serviceDirectoryPath(const char *service)
+{
+    return ::strcmp(service, adguardName) == 0 ? "/opt/AdGuardHome" : "/opt/dnscrypt-proxy";
+}
+
+bool syncDirectory(const char *path)
+{
+    const int fd = ::open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return false;
+    struct stat info {};
+    const bool ok = ::fstat(fd, &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == 0
+        && (info.st_mode & 0022) == 0 && ::fsync(fd) == 0;
+    return ::close(fd) == 0 && ok;
+}
+
+const char *executablePath(const char *service)
+{
+    return ::strcmp(service, adguardName) == 0
+        ? "/opt/AdGuardHome/AdGuardHome" : "/opt/dnscrypt-proxy/dnscrypt-proxy";
+}
+
+const char *definitionPath(const char *init, const char *service)
+{
+    const bool adguard = ::strcmp(service, adguardName) == 0;
+    if (::strcmp(init, "systemd") == 0)
+        return adguard ? "/etc/systemd/system/AdGuardHome.service"
+                       : "/etc/systemd/system/dnscrypt-proxy.service";
+    return adguard ? "/etc/init.d/AdGuardHome" : "/etc/init.d/dnscrypt-proxy";
+}
+
+bool readSecureFile(const char *path, qint64 limit, QByteArray &contents)
+{
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return false;
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return false;
+    }
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != 0
+        || (info.st_mode & 0022) != 0 || info.st_size < 0 || info.st_size > limit)
+        return false;
+    contents = file.read(limit + 1);
+    return file.error() == QFileDevice::NoError && contents.size() <= limit
+        && contents.size() == info.st_size;
+}
+
+bool fileDigest(const char *path, qint64 limit, QByteArray &digest)
+{
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return false;
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return false;
+    }
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != 0
+        || (info.st_mode & 0022) != 0 || info.st_size < 0 || info.st_size > limit)
+        return false;
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    qint64 size = 0;
+    while (true) {
+        const QByteArray chunk = file.read(32768);
+        if (chunk.isEmpty()) {
+            if (file.error() != QFileDevice::NoError)
+                return false;
+            break;
+        }
+        size += chunk.size();
+        if (size > limit)
+            return false;
+        hash.addData(chunk);
+    }
+    if (size != info.st_size)
+        return false;
+    digest = hash.result().toHex();
+    return true;
+}
+
+bool recordOwner(const char *init, const char *service, const QByteArray &expectedExecutable,
+                 const QByteArray &expectedDefinition)
+{
+    QByteArray executable;
+    QByteArray definition;
+    if (!fileDigest(executablePath(service), 256LL * 1024 * 1024, executable)
+        || !fileDigest(definitionPath(init, service), 65536, definition)
+        || executable != expectedExecutable || definition != expectedDefinition)
+        return false;
+    const char *definitionDirectory = ::strcmp(init, "systemd") == 0
+        ? "/etc/systemd/system" : "/etc/init.d";
+    if (!syncDirectory(definitionDirectory))
+        return false;
+    const QByteArray record = QByteArray("dns-control-panel-v1\n") + init + '\n' + service
+                              + '\n' + executable + '\n' + definition + '\n';
+    return writeFileFixed(ownerPath(service), record.constData(), record.size(), 0600)
+        && syncDirectory(serviceDirectoryPath(service));
+}
+
+bool ownedService(const char *init, const char *service)
+{
+    QByteArray record;
+    QByteArray executable;
+    QByteArray definition;
+    if (!readSecureFile(ownerPath(service), 1024, record)
+        || !fileDigest(executablePath(service), 256LL * 1024 * 1024, executable)
+        || !fileDigest(definitionPath(init, service), 65536, definition))
+        return false;
+    const QByteArray expected = QByteArray("dns-control-panel-v1\n") + init + '\n' + service
+                                + '\n' + executable + '\n' + definition + '\n';
+    return record == expected;
+}
+
 int removeService(const char *init, const char *service, bool deleteConfig)
 {
     if (::strcmp(service, adguardName) != 0 && ::strcmp(service, dnscryptName) != 0)
         return 64;
-    int result = 0;
+    if (::strcmp(init, "systemd") != 0 && ::strcmp(init, "sysvinit") != 0
+        && ::strcmp(init, "openrc") != 0)
+        return 64;
+    const char *serviceDirectory = serviceDirectoryPath(service);
+    if (!secureDirectory("/opt") || !secureDirectory(serviceDirectory))
+        return 78;
+    if (!secureDirectory("/etc")
+        || (::strcmp(init, "systemd") == 0
+                ? (!secureDirectory("/etc/systemd") || !secureDirectory("/etc/systemd/system"))
+                : !secureDirectory("/etc/init.d")))
+        return 79;
+    if (!ownedService(init, service))
+        return 82;
     if (::strcmp(init, "systemd") == 0) {
+        char unitPath[128];
+        std::snprintf(unitPath, sizeof(unitPath),
+                      "/etc/systemd/system/%s.service", service);
+        if (!secureDirectory("/etc") || !secureDirectory("/etc/systemd")
+            || !secureDirectory("/etc/systemd/system") || !secureRegularFile(unitPath))
+            return 79;
         char *unit = ::strcmp(service, adguardName) == 0
                          ? const_cast<char *>("AdGuardHome.service")
                          : const_cast<char *>("dnscrypt-proxy.service");
@@ -314,81 +631,95 @@ int removeService(const char *init, const char *service, bool deleteConfig)
                            const_cast<char *>("--now"), unit, nullptr};
         if (run(systemctl(), disable) != 0)
             return 75;
-        char unitPath[128];
-        std::snprintf(unitPath, sizeof(unitPath),
-                      "/etc/systemd/system/%s", unit);
-        ::unlink(unitPath);
+        if (!unlinkIfPresent(unitPath))
+            return 74;
         char *reload[] = {const_cast<char *>(systemctl()), const_cast<char *>("daemon-reload"), nullptr};
         if (run(systemctl(), reload) != 0)
-            result = 75;
+            return 75;
     } else if (::strcmp(init, "sysvinit") == 0) {
         char script[128];
         std::snprintf(script, sizeof(script), "/etc/init.d/%s", service);
+        if (!secureDirectory("/etc") || !secureDirectory("/etc/init.d")
+            || !secureRegularFile(script))
+            return 79;
         char *stop[] = {script, const_cast<char *>("stop"), nullptr};
         if (!isRegularExecutable(script))
             return 69;
         if (run(script, stop) != 0)
             return 75;
-        ::unlink(script);
-        if (isRegularExecutable("/usr/sbin/update-rc.d")) {
-            char *remove[] = {const_cast<char *>("/usr/sbin/update-rc.d"),
-                              const_cast<char *>("remove"), const_cast<char *>(service), nullptr};
-            if (run("/usr/sbin/update-rc.d", remove) != 0)
-                result = 75;
-        }
+        if (!isRegularExecutable("/usr/sbin/update-rc.d"))
+            return 69;
+        char *remove[] = {const_cast<char *>("/usr/sbin/update-rc.d"),
+                          const_cast<char *>("-f"), const_cast<char *>(service),
+                          const_cast<char *>("remove"), nullptr};
+        if (run("/usr/sbin/update-rc.d", remove) != 0)
+            return 75;
+        if (!unlinkIfPresent(script))
+            return 74;
     } else if (::strcmp(init, "openrc") == 0) {
         char script[128];
         std::snprintf(script, sizeof(script), "/etc/init.d/%s", service);
+        if (!secureDirectory("/etc") || !secureDirectory("/etc/init.d")
+            || !secureRegularFile(script))
+            return 79;
         char *stop[] = {const_cast<char *>(rcService()), const_cast<char *>(service),
                         const_cast<char *>("stop"), nullptr};
         if (run(rcService(), stop) != 0)
             return 75;
-        if (isRegularExecutable("/sbin/rc-update")) {
-            char *remove[] = {const_cast<char *>("/sbin/rc-update"),
-                              const_cast<char *>("delete"), const_cast<char *>(service),
-                              const_cast<char *>("default"), nullptr};
-            if (run("/sbin/rc-update", remove) != 0)
-                return 75;
-        }
-        ::unlink(script);
-    } else {
-        return 64;
+        const char *update = isRegularExecutable("/sbin/rc-update") ? "/sbin/rc-update"
+                             : "/usr/sbin/rc-update";
+        if (!isRegularExecutable(update))
+            return 69;
+        char *remove[] = {const_cast<char *>(update), const_cast<char *>("delete"),
+                          const_cast<char *>(service), const_cast<char *>("default"), nullptr};
+        if (run(update, remove) != 0)
+            return 75;
+        if (!unlinkIfPresent(script))
+            return 74;
     }
 
     if (::strcmp(service, adguardName) == 0) {
-        ::unlink("/opt/AdGuardHome/AdGuardHome");
-        ::unlink("/opt/AdGuardHome/AdGuardHome.control-panel.backup");
+        if (!unlinkIfPresent("/opt/AdGuardHome/AdGuardHome"))
+            return 74;
         if (deleteConfig) {
-            removeFixedTree("/opt/AdGuardHome/conf");
-            removeFixedTree("/opt/AdGuardHome/data");
-            ::unlink("/opt/AdGuardHome/AdGuardHome.yaml");
+            if (!removeFixedTree("/opt/AdGuardHome/conf")
+                || !removeFixedTree("/opt/AdGuardHome/data")
+                || !unlinkIfPresent("/opt/AdGuardHome/AdGuardHome.yaml"))
+                return 74;
         }
     } else {
-        ::unlink("/opt/dnscrypt-proxy/dnscrypt-proxy");
-        ::unlink("/opt/dnscrypt-proxy/dnscrypt-proxy.control-panel.backup");
+        if (!unlinkIfPresent("/opt/dnscrypt-proxy/dnscrypt-proxy"))
+            return 74;
         if (deleteConfig) {
-            ::unlink("/opt/dnscrypt-proxy/dnscrypt-proxy.toml");
-            removeFixedTree("/opt/dnscrypt-proxy/cache");
+            if (!unlinkIfPresent("/opt/dnscrypt-proxy/dnscrypt-proxy.toml")
+                || !removeFixedTree("/opt/dnscrypt-proxy/cache"))
+                return 74;
         }
     }
-    return result;
+    return unlinkIfPresent(ownerPath(service)) && syncDirectory(serviceDirectory) ? 0 : 74;
 }
 
-int installAdGuard(const char *init, const char *archivePath)
+int installAdGuard(const char *init, const char *archivePath, const char *digest,
+                   QByteArray &executableDigest, QByteArray &definitionDigest)
 {
     std::vector<unsigned char> executable;
-    if (!extractExecutable(archivePath, adguardName, executable))
+    if (!extractExecutable(archivePath, digest, adguardName, executable))
         return 65;
-    if (!mkdirFixed("/opt/AdGuardHome", 0755)
-        || !mkdirFixed("/opt/AdGuardHome/conf", 0755))
+    const int prerequisites = installPrerequisites(init, adguardName);
+    if (prerequisites != 0)
+        return prerequisites;
+    if (!mkdirFixed("/opt/AdGuardHome", 0755))
+        return 73;
+    if (!secureDirectory("/opt/AdGuardHome"))
+        return 78;
+    if (!mkdirFixed("/opt/AdGuardHome/conf", 0755))
         return 73;
     const char *target = "/opt/AdGuardHome/AdGuardHome";
-    if (!backupExisting(target))
-        return 74;
-    if (!writeExecutable(target, executable.data(), executable.size())) {
-        restoreBackup(target);
+    if (!writeExecutable(target, executable.data(), executable.size()))
         return 73;
-    }
+    executableDigest = QCryptographicHash::hash(
+        QByteArray::fromRawData(reinterpret_cast<const char *>(executable.data()), executable.size()),
+        QCryptographicHash::Sha256).toHex();
 
     if (::strcmp(init, "systemd") == 0) {
         const char unit[] =
@@ -402,7 +733,7 @@ int installAdGuard(const char *init, const char *archivePath)
             "[Install]\n"
             "WantedBy=multi-user.target\n";
         if (!mkdirFixed("/etc/systemd/system", 0755)
-            || !writeText("/etc/systemd/system/AdGuardHome.service", unit))
+            || !writeService("/etc/systemd/system/AdGuardHome.service", unit, definitionDigest))
             return 73;
         char *reload[] = {const_cast<char *>(systemctl()), const_cast<char *>("daemon-reload"), nullptr};
         if (run(systemctl(), reload) != 0)
@@ -410,7 +741,7 @@ int installAdGuard(const char *init, const char *archivePath)
         char *enable[] = {const_cast<char *>(systemctl()), const_cast<char *>("enable"),
                           const_cast<char *>("--now"),
                           const_cast<char *>("AdGuardHome.service"), nullptr};
-        return run(systemctl(), enable);
+        return run(systemctl(), enable) == 0 ? 0 : 75;
     }
     if (::strcmp(init, "sysvinit") == 0) {
         const char script[] =
@@ -424,13 +755,13 @@ int installAdGuard(const char *init, const char *archivePath)
             "# Short-Description: AdGuard Home DNS server\n"
             "### END INIT INFO\n"
             "case \"$1\" in\n"
-            " start) start-stop-daemon --start --background --make-pidfile --pidfile /run/AdGuardHome.pid --exec /opt/AdGuardHome/AdGuardHome -- -s run -w /opt/AdGuardHome ;;\n"
-            " stop) start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/AdGuardHome.pid --remove-pidfile ;;\n"
+            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/AdGuardHome.pid --exec /opt/AdGuardHome/AdGuardHome -- -s run -w /opt/AdGuardHome ;;\n"
+            " stop) /sbin/start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/AdGuardHome.pid --remove-pidfile ;;\n"
             " restart) $0 stop; $0 start ;;\n"
-            " status) start-stop-daemon --status --pidfile /run/AdGuardHome.pid >/dev/null 2>&1 ;;\n"
+            " status) /sbin/start-stop-daemon --status --pidfile /run/AdGuardHome.pid >/dev/null 2>&1 ;;\n"
             " *) echo \"Usage: $0 {start|stop|restart|status}\" >&2; exit 2 ;;\n"
             "esac\n";
-        if (!writeText("/etc/init.d/AdGuardHome", script)
+        if (!writeService("/etc/init.d/AdGuardHome", script, definitionDigest)
             || ::chmod("/etc/init.d/AdGuardHome", 0755) != 0)
             return 73;
         if (isRegularExecutable("/usr/sbin/update-rc.d")) {
@@ -441,7 +772,7 @@ int installAdGuard(const char *init, const char *archivePath)
         }
         char *start[] = {const_cast<char *>("/etc/init.d/AdGuardHome"),
                          const_cast<char *>("start"), nullptr};
-        return run("/etc/init.d/AdGuardHome", start);
+        return run("/etc/init.d/AdGuardHome", start) == 0 ? 0 : 75;
     }
     if (::strcmp(init, "openrc") == 0) {
         const char script[] =
@@ -451,7 +782,7 @@ int installAdGuard(const char *init, const char *archivePath)
             "command_args=\"-s run -w /opt/AdGuardHome\"\n"
             "pidfile=\"/run/AdGuardHome.pid\"\n"
             "depend() { need net; }\n";
-        if (!writeText("/etc/init.d/AdGuardHome", script)
+        if (!writeService("/etc/init.d/AdGuardHome", script, definitionDigest)
             || ::chmod("/etc/init.d/AdGuardHome", 0755) != 0)
             return 73;
         if (isRegularExecutable("/sbin/rc-update")) {
@@ -470,25 +801,30 @@ int installAdGuard(const char *init, const char *archivePath)
         char *start[] = {const_cast<char *>(rcService()),
                          const_cast<char *>("AdGuardHome"),
                          const_cast<char *>("start"), nullptr};
-        return run(rcService(), start);
+        return run(rcService(), start) == 0 ? 0 : 75;
     }
     return 64;
 }
 
-int installDnscrypt(const char *init, const char *archivePath)
+int installDnscrypt(const char *init, const char *archivePath, const char *digest,
+                    QByteArray &executableDigest, QByteArray &definitionDigest)
 {
     std::vector<unsigned char> executable;
-    if (!extractExecutable(archivePath, dnscryptName, executable))
+    if (!extractExecutable(archivePath, digest, dnscryptName, executable))
         return 65;
+    const int prerequisites = installPrerequisites(init, dnscryptName);
+    if (prerequisites != 0)
+        return prerequisites;
     if (!mkdirFixed("/opt/dnscrypt-proxy", 0755))
         return 73;
+    if (!secureDirectory("/opt/dnscrypt-proxy"))
+        return 78;
     const char *target = "/opt/dnscrypt-proxy/dnscrypt-proxy";
-    if (!backupExisting(target))
-        return 74;
-    if (!writeExecutable(target, executable.data(), executable.size())) {
-        restoreBackup(target);
+    if (!writeExecutable(target, executable.data(), executable.size()))
         return 73;
-    }
+    executableDigest = QCryptographicHash::hash(
+        QByteArray::fromRawData(reinterpret_cast<const char *>(executable.data()), executable.size()),
+        QCryptographicHash::Sha256).toHex();
 
     if (::strcmp(init, "systemd") == 0) {
         const char unit[] =
@@ -502,7 +838,7 @@ int installDnscrypt(const char *init, const char *archivePath)
             "[Install]\n"
             "WantedBy=multi-user.target\n";
         if (!mkdirFixed("/etc/systemd/system", 0755)
-            || !writeText("/etc/systemd/system/dnscrypt-proxy.service", unit))
+            || !writeService("/etc/systemd/system/dnscrypt-proxy.service", unit, definitionDigest))
             return 73;
         char *reload[] = {const_cast<char *>(systemctl()), const_cast<char *>("daemon-reload"), nullptr};
         if (run(systemctl(), reload) != 0)
@@ -510,7 +846,7 @@ int installDnscrypt(const char *init, const char *archivePath)
         char *enable[] = {const_cast<char *>(systemctl()), const_cast<char *>("enable"),
                           const_cast<char *>("--now"),
                           const_cast<char *>("dnscrypt-proxy.service"), nullptr};
-        return run(systemctl(), enable);
+        return run(systemctl(), enable) == 0 ? 0 : 75;
     }
     if (::strcmp(init, "sysvinit") == 0) {
         const char script[] =
@@ -524,13 +860,13 @@ int installDnscrypt(const char *init, const char *archivePath)
             "# Short-Description: dnscrypt-proxy\n"
             "### END INIT INFO\n"
             "case \"$1\" in\n"
-            " start) start-stop-daemon --start --background --make-pidfile --pidfile /run/dnscrypt-proxy.pid --exec /opt/dnscrypt-proxy/dnscrypt-proxy -- -config /opt/dnscrypt-proxy/dnscrypt-proxy.toml ;;\n"
-            " stop) start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/dnscrypt-proxy.pid --remove-pidfile ;;\n"
+            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/dnscrypt-proxy.pid --exec /opt/dnscrypt-proxy/dnscrypt-proxy -- -config /opt/dnscrypt-proxy/dnscrypt-proxy.toml ;;\n"
+            " stop) /sbin/start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/dnscrypt-proxy.pid --remove-pidfile ;;\n"
             " restart) $0 stop; $0 start ;;\n"
-            " status) start-stop-daemon --status --pidfile /run/dnscrypt-proxy.pid >/dev/null 2>&1 ;;\n"
+            " status) /sbin/start-stop-daemon --status --pidfile /run/dnscrypt-proxy.pid >/dev/null 2>&1 ;;\n"
             " *) echo \"Usage: $0 {start|stop|restart|status}\" >&2; exit 2 ;;\n"
             "esac\n";
-        if (!writeText("/etc/init.d/dnscrypt-proxy", script)
+        if (!writeService("/etc/init.d/dnscrypt-proxy", script, definitionDigest)
             || ::chmod("/etc/init.d/dnscrypt-proxy", 0755) != 0)
             return 73;
         if (isRegularExecutable("/usr/sbin/update-rc.d")) {
@@ -541,7 +877,7 @@ int installDnscrypt(const char *init, const char *archivePath)
         }
         char *start[] = {const_cast<char *>("/etc/init.d/dnscrypt-proxy"),
                          const_cast<char *>("start"), nullptr};
-        return run("/etc/init.d/dnscrypt-proxy", start);
+        return run("/etc/init.d/dnscrypt-proxy", start) == 0 ? 0 : 75;
     }
     if (::strcmp(init, "openrc") == 0) {
         const char script[] =
@@ -551,7 +887,7 @@ int installDnscrypt(const char *init, const char *archivePath)
             "command_args=\"-config /opt/dnscrypt-proxy/dnscrypt-proxy.toml\"\n"
             "pidfile=\"/run/dnscrypt-proxy.pid\"\n"
             "depend() { need net; }\n";
-        if (!writeText("/etc/init.d/dnscrypt-proxy", script)
+        if (!writeService("/etc/init.d/dnscrypt-proxy", script, definitionDigest)
             || ::chmod("/etc/init.d/dnscrypt-proxy", 0755) != 0)
             return 73;
         if (isRegularExecutable("/sbin/rc-update")) {
@@ -570,7 +906,7 @@ int installDnscrypt(const char *init, const char *archivePath)
         char *start[] = {const_cast<char *>(rcService()),
                          const_cast<char *>("dnscrypt-proxy"),
                          const_cast<char *>("start"), nullptr};
-        return run(rcService(), start);
+        return run(rcService(), start) == 0 ? 0 : 75;
     }
     return 64;
 }
@@ -583,36 +919,53 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "This helper must be authorized by the system.\n");
         return 77;
     }
-    if (argc == 5 && ::strcmp(argv[1], "install") == 0) {
-        if (::strcmp(argv[2], "systemd") != 0 && ::strcmp(argv[2], "sysvinit") != 0
-            && ::strcmp(argv[2], "openrc") != 0)
+    if (argc == 6 && ::strcmp(argv[1], "install") == 0) {
+        if (!validInit(argv[2]) || !validService(argv[3]) || !validDigest(argv[5]))
             return 64;
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
+        QByteArray executableDigest;
+        QByteArray definitionDigest;
+        int result = 64;
         if (::strcmp(argv[3], "AdGuardHome") == 0)
-            return installAdGuard(argv[2], argv[4]);
-        if (::strcmp(argv[3], "dnscrypt-proxy") == 0)
-            return installDnscrypt(argv[2], argv[4]);
-        return 64;
+            result = installAdGuard(argv[2], argv[4], argv[5], executableDigest, definitionDigest);
+        else if (::strcmp(argv[3], "dnscrypt-proxy") == 0)
+            result = installDnscrypt(argv[2], argv[4], argv[5], executableDigest, definitionDigest);
+        if (result != 0)
+            return result;
+        return recordOwner(argv[2], argv[3], executableDigest, definitionDigest) ? 0 : 83;
     }
     if (argc == 5 && ::strcmp(argv[1], "uninstall") == 0) {
-        if (::strcmp(argv[4], "keep-config") != 0
-            && ::strcmp(argv[4], "delete-config") != 0)
+        if (!validInit(argv[2]) || !validService(argv[3])
+            || (::strcmp(argv[4], "keep-config") != 0
+                && ::strcmp(argv[4], "delete-config") != 0))
             return 64;
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
         return removeService(argv[2], argv[3],
                              ::strcmp(argv[4], "delete-config") == 0);
     }
     if (argc != 4) {
-        std::fprintf(stderr, "Usage: dns-control-helper <manager> <action> <service> [archive]\n");
+        std::fprintf(stderr, "Usage: dns-control-helper <manager> <action> <service>\n"
+                             "       dns-control-helper install <manager> <service> <archive> <sha256>\n"
+                             "       dns-control-helper uninstall <manager> <service> <keep-config|delete-config>\n");
         return 64;
     }
     const char *action = argv[2];
-    if (::strcmp(action, "start") != 0 && ::strcmp(action, "stop") != 0
-        && ::strcmp(action, "restart") != 0)
+    if ((!validInit(argv[1]) || !validService(argv[3]))
+        || (::strcmp(action, "start") != 0 && ::strcmp(action, "stop") != 0
+            && ::strcmp(action, "restart") != 0))
         return 64;
+    OperationLock lock;
+    if (lock.result() != 0)
+        return lock.result();
     if (::strcmp(argv[1], "systemd") == 0)
-        return runSystemd(action, argv[3]);
+        return runSystemd(action, argv[3]) == 0 ? 0 : 75;
     if (::strcmp(argv[1], "sysvinit") == 0)
-        return runSysVinit(action, argv[3]);
+        return runSysVinit(action, argv[3]) == 0 ? 0 : 75;
     if (::strcmp(argv[1], "openrc") == 0)
-        return runOpenRC(action, argv[3]);
+        return runOpenRC(action, argv[3]) == 0 ? 0 : 75;
     return 64;
 }

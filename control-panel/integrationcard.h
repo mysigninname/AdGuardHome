@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QGroupBox>
 
 class QLabel;
@@ -25,6 +26,7 @@ public slots:
 private:
     void review();
     void finishHealthCheck(bool succeeded);
+    void setNetworkBusy(bool busy);
     void applyIntegration();
     void removeIntegration();
 
@@ -38,8 +40,10 @@ private:
     QPushButton *m_review;
     QUdpSocket *m_socket = nullptr;
     QTimer *m_timer = nullptr;
+    QByteArray m_healthQuery;
     bool m_healthPending = false;
     bool m_healthSucceeded = false;
+    bool m_networkPending = false;
     QCheckBox *m_fallback;
     QPushButton *m_apply;
     QPushButton *m_remove;

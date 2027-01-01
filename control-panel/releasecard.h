@@ -48,6 +48,7 @@ private:
     QTemporaryDir m_temp;
     QString m_tempArchive;
     QString m_tempSignature;
+    QString m_archiveDigest;
     bool m_downloadReady = false;
     int m_redirects = 0;
     ServiceBackend m_backend;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(dns_control_panel VERSION 0.1.0 LANGUAGES CXX)
+project(dns_control_panel VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,8 @@ qt_add_executable(dns-control-panel
     mainwindow.h
     integrationcard.cpp
     integrationcard.h
+    integrationbackup.cpp
+    integrationbackup.h
     archivecard.cpp
     archivecard.h
     configcheckcard.cpp
@@ -58,8 +60,8 @@ target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArc
 
 add_executable(dns-config-sandbox configcheck_sandbox.cpp)
 
-add_executable(dns-control-helper dnscontrolhelper.cpp)
-target_link_libraries(dns-control-helper PRIVATE LibArchive::LibArchive)
+add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h)
+target_link_libraries(dns-control-helper PRIVATE Qt6::Core LibArchive::LibArchive ZLIB::ZLIB)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
 install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
 
@@ -125,7 +127,7 @@ if(BUILD_TESTING)
         tests/privilegedhelper_test.cpp
     )
     target_include_directories(privileged-helper-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(privileged-helper-test PRIVATE Qt6::Test)
+    target_link_libraries(privileged-helper-test PRIVATE Qt6::Test LibArchive::LibArchive)
     add_dependencies(privileged-helper-test dns-control-helper)
     add_test(NAME privileged-helper COMMAND privileged-helper-test)
 
@@ -144,6 +146,8 @@ if(BUILD_TESTING)
         mainwindow.h
         integrationcard.cpp
         integrationcard.h
+        integrationbackup.cpp
+        integrationbackup.h
         archivecard.cpp
         archivecard.h
         configcheckcard.cpp

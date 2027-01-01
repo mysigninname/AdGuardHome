@@ -4,6 +4,7 @@
 #include "configcheckcard.h"
 #include "configdraftdialog.h"
 #include "integrationcard.h"
+#include "integrationbackup.h"
 #include "portcheckcard.h"
 #include "releasecard.h"
 #include "servicecard.h"
@@ -17,19 +18,24 @@
 #include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
+#include <QScopeGuard>
 #include <QSpinBox>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QUdpSocket>
 #include <QTemporaryDir>
 #include <QUdpSocket>
 #include <QTextDocument>
 #include <QTimer>
+#include <sys/stat.h>
 #include <QtTest>
 
 #include <memory>
@@ -52,7 +58,10 @@ private slots:
     void configurationPathKeyboardFocus();
     void configurationDraftSave();
     void configurationDraftDiscard();
+    void configurationReference();
     void integrationHealth();
+    void integrationBackup();
+    void integrationRestore();
     void isolatedConfigCheck();
 };
 
@@ -218,6 +227,27 @@ void UiTest::serviceConfirmation()
     QFile result(resultPath);
     QVERIFY(result.open(QIODevice::ReadOnly));
     QCOMPARE(result.readAll(), helperPath.toUtf8() + "\nsysvinit\nstart\nAdGuardHome\n");
+
+    QPushButton *uninstall = nullptr;
+    for (auto *button : card.findChildren<QPushButton *>()) {
+        if (button->text().startsWith(QStringLiteral("Uninstall")))
+            uninstall = button;
+    }
+    QVERIFY(uninstall);
+    QVERIFY(uninstall->isEnabled());
+    QString confirmation;
+    QTimer::singleShot(0, [&confirmation] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box) {
+            confirmation = box->text();
+            box->reject();
+        }
+    });
+    uninstall->click();
+    QVERIFY(confirmation.contains(QStringLiteral("/etc/init.d/AdGuardHome")));
+    QVERIFY(confirmation.contains(QStringLiteral("/opt/AdGuardHome/AdGuardHome")));
+    QVERIFY(confirmation.contains(QStringLiteral("/opt/AdGuardHome/data")));
+    QVERIFY(confirmation.contains(QStringLiteral("matching ownership record")));
 }
 
 void UiTest::adGuardConnection()
@@ -339,6 +369,41 @@ void UiTest::archiveInspection()
     QTRY_VERIFY_WITH_TIMEOUT(dnsResult->text().contains(QStringLiteral("no accompanying .minisig")), 10000);
     QVERIFY(dnsResult->text().contains(QStringLiteral("UNVERIFIED")));
     QVERIFY(dnsResult->text().contains(QStringLiteral("2.1.22")));
+
+    ServiceBackend backend{InitSystem::Systemd, QStringLiteral("/bin/true")};
+    backend.authorizationProgram = QStringLiteral("/bin/true");
+    card.setBackend(backend);
+    QPushButton *install = nullptr;
+    for (auto *button : card.findChildren<QPushButton *>()) {
+        if (button->text().startsWith(QStringLiteral("Install inspected archive")))
+            install = button;
+    }
+    QVERIFY(install);
+    QVERIFY(install->isEnabled());
+    QString confirmation;
+    QTimer::singleShot(0, [&confirmation] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (dialog) {
+            confirmation = dialog->text();
+            dialog->reject();
+        }
+    });
+    install->click();
+    QVERIFY(confirmation.contains(QStringLiteral("Unverified: no signature found.")));
+    QVERIFY(confirmation.contains(QStringLiteral("SHA-256:")));
+    QVERIFY(confirmation.contains(QStringLiteral("required service-manager tools")));
+    QVERIFY(confirmation.contains(QStringLiteral("cannot establish service ownership")));
+
+    if (QFileInfo(QStringLiteral("/usr/bin/gpgv")).isExecutable()) {
+        const QString invalidSignature = directory.filePath(QStringLiteral("bad-signature.tar.gz"));
+        QVERIFY(TestArchive::make(invalidSignature,
+                                  {{"AdGuardHome/AdGuardHome", TestArchive::elf()},
+                                   {"AdGuardHome/AdGuardHome.sig", "invalid signature"}}));
+        QVERIFY(QMetaObject::invokeMethod(&card, "inspect", Qt::DirectConnection,
+                                          Q_ARG(QString, invalidSignature)));
+        QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("SIGNATURE NOT VERIFIED")), 10000);
+        QVERIFY(!install->isEnabled());
+    }
 }
 
 void UiTest::adguardSignedArchive()
@@ -574,7 +639,11 @@ void UiTest::configurationDraftSave()
     });
     open->click();
     QVERIFY(save->isEnabled());
-    auto *editor = dialog.findChild<QPlainTextEdit *>();
+    QPlainTextEdit *editor = nullptr;
+    for (auto *candidate : dialog.findChildren<QPlainTextEdit *>()) {
+        if (candidate->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = candidate;
+    }
     QVERIFY(editor);
     editor->moveCursor(QTextCursor::End);
     editor->insertPlainText(QStringLiteral("# draft\n"));
@@ -596,7 +665,11 @@ void UiTest::configurationDraftSave()
 void UiTest::configurationDraftDiscard()
 {
     ConfigDraftDialog dialog;
-    auto *editor = dialog.findChild<QPlainTextEdit *>();
+    QPlainTextEdit *editor = nullptr;
+    for (auto *candidate : dialog.findChildren<QPlainTextEdit *>()) {
+        if (candidate->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = candidate;
+    }
     QVERIFY(editor);
     editor->setEnabled(true);
     editor->insertPlainText(QStringLiteral("private draft"));
@@ -618,6 +691,112 @@ void UiTest::configurationDraftDiscard()
     });
     QTest::keyClick(&dialog, Qt::Key_Escape);
     QVERIFY(!dialog.isVisible());
+}
+
+void UiTest::configurationReference()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString samplePath = directory.filePath(QStringLiteral("sample.toml"));
+    const QByteArray sample("# Official sample description\n[sources]\n"
+                            "token = 'private-search-token'\n"
+                            "# private-search-token appears twice\n");
+    QFile file(samplePath);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(sample), qint64(sample.size()));
+    file.close();
+    ConfigDraftDialog dialog;
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QPlainTextEdit *draft = nullptr;
+    QPlainTextEdit *reference = nullptr;
+    QLineEdit *search = nullptr;
+    QLabel *searchStatus = nullptr;
+    QLabel *draftStatus = nullptr;
+    QLabel *referenceStatus = nullptr;
+    QPushButton *openReference = nullptr;
+    QPushButton *findReference = nullptr;
+    QPushButton *findDraft = nullptr;
+    for (auto *editor : dialog.findChildren<QPlainTextEdit *>()) {
+        if (editor->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            draft = editor;
+        if (editor->accessibleName() == QStringLiteral("dnscrypt-proxy reference sample"))
+            reference = editor;
+    }
+    for (auto *edit : dialog.findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("Find configuration text"))
+            search = edit;
+    }
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Search status"))
+            searchStatus = label;
+        if (label->accessibleName() == QStringLiteral("Draft status"))
+            draftStatus = label;
+        if (label->accessibleName() == QStringLiteral("Reference sample status"))
+            referenceStatus = label;
+    }
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Open reference sample…"))
+            openReference = button;
+        if (button->text() == QStringLiteral("Find in reference"))
+            findReference = button;
+        if (button->text() == QStringLiteral("Find in draft"))
+            findDraft = button;
+    }
+    QVERIFY(draft && reference && search && searchStatus && draftStatus && referenceStatus
+            && openReference && findReference && findDraft);
+    QVERIFY(!reference->isVisible());
+    search->setText(QStringLiteral("private-search-token"));
+    findReference->click();
+    QVERIFY(searchStatus->text().contains(QStringLiteral("Open a file")));
+    draft->setEnabled(true);
+    draft->insertPlainText(QStringLiteral("unsaved draft"));
+    QVERIFY(draft->document()->isModified());
+    QTimer::singleShot(0, [&] {
+        auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(chooser);
+        chooser->selectFile(samplePath);
+        QMetaObject::invokeMethod(chooser, "accept");
+    });
+    openReference->click();
+    QVERIFY(reference->isReadOnly());
+    QVERIFY(reference->isVisible());
+    QCOMPARE(reference->toPlainText(), QString::fromUtf8(sample));
+    QCOMPARE(draft->toPlainText(), QStringLiteral("unsaved draft"));
+    QVERIFY(draft->document()->isModified());
+    findReference->click();
+    const int first = reference->textCursor().selectionStart();
+    QVERIFY(first > 0);
+    findReference->click();
+    QVERIFY(reference->textCursor().selectionStart() > first);
+    findReference->click();
+    QCOMPARE(reference->textCursor().selectionStart(), first);
+    QVERIFY(!searchStatus->text().contains(QStringLiteral("private-search-token")));
+    QVERIFY(draftStatus->text().contains(QStringLiteral("Unsaved")));
+    findDraft->click();
+    QCOMPARE(searchStatus->text(), QStringLiteral("Text not found."));
+    search->setText(QStringLiteral("DRAFT"));
+    findDraft->click();
+    QCOMPARE(draft->textCursor().selectedText(), QStringLiteral("draft"));
+    const QString oversizedPath = directory.filePath(QStringLiteral("oversized.toml"));
+    QFile oversized(oversizedPath);
+    QVERIFY(oversized.open(QIODevice::WriteOnly));
+    QCOMPARE(oversized.write(QByteArray(1024 * 1024 + 1, 'x')), qint64(1024 * 1024 + 1));
+    oversized.close();
+    QTimer::singleShot(0, [&] {
+        auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(chooser);
+        chooser->selectFile(oversizedPath);
+        QMetaObject::invokeMethod(chooser, "accept");
+    });
+    openReference->click();
+    QVERIFY(referenceStatus->text().contains(QStringLiteral("Could not read")));
+    QVERIFY(referenceStatus->text().contains(samplePath));
+    QCOMPARE(reference->toPlainText(), QString::fromUtf8(sample));
+    QVERIFY(draft->document()->isModified());
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), sample);
+    draft->document()->setModified(false);
 }
 
 void UiTest::integrationHealth()
@@ -649,13 +828,301 @@ void UiTest::integrationHealth()
             QHostAddress source;
             quint16 sourcePort = 0;
             QVERIFY(server.readDatagram(query.data(), query.size(), &source, &sourcePort) >= 12);
-            if (query.size() >= 3)
-                query[2] = static_cast<char>(static_cast<unsigned char>(query.at(2)) | 0x80);
-            QVERIFY(server.writeDatagram(query, source, sourcePort) >= 0);
+            QCOMPARE(query.mid(12), QByteArray::fromHex("076578616d706c6503636f6d0000010001"));
+            query[2] = static_cast<char>(0x81);
+            query[3] = static_cast<char>(0x80);
+            query[7] = 1;
+            query.append(QByteArray::fromHex("c00c000100010000003c00045db8d822"));
+            QByteArray wrongId = query;
+            wrongId[0] ^= 1;
+            QVERIFY(server.writeDatagram(wrongId, source, sourcePort) >= 0);
+            QByteArray error = query;
+            error[3] = static_cast<char>(0x83);
+            QVERIFY(server.writeDatagram(error, source, sourcePort) >= 0);
+            QVERIFY(server.writeDatagram(query.left(query.size() - 1), source, sourcePort) >= 0);
+            QTimer::singleShot(100, &server, [&server, query, source, sourcePort] {
+                server.writeDatagram(query, source, sourcePort);
+            });
         }
     });
     QVERIFY(QMetaObject::invokeMethod(&card, "runHealthCheck", Qt::DirectConnection));
+    QTest::qWait(50);
+    QVERIFY(health->text().startsWith(QStringLiteral("Waiting")));
     QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("DNS response received")), 5000);
+}
+
+void UiTest::integrationBackup()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString api = QStringLiteral("http://127.0.0.1:3000/control/dns_config");
+    const QString endpoint = QStringLiteral("127.0.0.1:5353");
+    const QJsonArray original{QStringLiteral("https://resolver.example/private-token")};
+    QJsonObject backup;
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::NotFound);
+    QCOMPARE(IntegrationBackup::save(directory.path(), api, endpoint, original),
+             IntegrationBackup::Result::Ok);
+    const QString backupPath = directory.filePath(QStringLiteral("integration/upstreams.json"));
+    struct stat info {};
+    QCOMPARE(::lstat(QFile::encodeName(backupPath).constData(), &info), 0);
+    QCOMPARE(info.st_mode & 0777, mode_t(0600));
+    QCOMPARE(::lstat(QFile::encodeName(directory.filePath(QStringLiteral("integration"))).constData(), &info), 0);
+    QCOMPARE(info.st_mode & 0777, mode_t(0700));
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::Ok);
+    QCOMPARE(backup.value(QStringLiteral("api_url")).toString(), api);
+    QCOMPARE(backup.value(QStringLiteral("endpoint")).toString(), endpoint);
+    QCOMPARE(backup.value(QStringLiteral("upstream_dns")).toArray(), original);
+    QCOMPARE(IntegrationBackup::save(directory.path(), api, endpoint, QJsonArray{}),
+             IntegrationBackup::Result::AlreadyExists);
+    QVERIFY(QFile::setPermissions(backupPath, QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup));
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::Invalid);
+    QVERIFY(QFile::setPermissions(backupPath, QFile::ReadOwner | QFile::WriteOwner));
+    QCOMPARE(IntegrationBackup::remove(directory.path()), IntegrationBackup::Result::Ok);
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::NotFound);
+
+    const QString unrelated = directory.filePath(QStringLiteral("unrelated"));
+    QFile file(unrelated);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("do not change"), qint64(13));
+    file.close();
+    QVERIFY(QFile::link(unrelated, backupPath));
+    QCOMPARE(IntegrationBackup::save(directory.path(), api, endpoint, original),
+             IntegrationBackup::Result::AlreadyExists);
+    QVERIFY(IntegrationBackup::load(directory.path(), &backup) != IntegrationBackup::Result::Ok);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), QByteArray("do not change"));
+    file.close();
+    QVERIFY(QFile::remove(backupPath));
+    QFile invalid(backupPath);
+    QVERIFY(invalid.open(QIODevice::WriteOnly));
+    QCOMPARE(invalid.write("{}"), qint64(2));
+    invalid.close();
+    QVERIFY(invalid.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::Invalid);
+    QVERIFY(invalid.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(invalid.write(QByteArray(262145, 'x')), qint64(262145));
+    invalid.close();
+    QCOMPARE(IntegrationBackup::load(directory.path(), &backup), IntegrationBackup::Result::Invalid);
+    QVERIFY(QFile::remove(backupPath));
+    QVERIFY(QFile::setPermissions(directory.filePath(QStringLiteral("integration")),
+                                  QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup));
+    QCOMPARE(IntegrationBackup::save(directory.path(), api, endpoint, original),
+             IntegrationBackup::Result::Invalid);
+    QTemporaryDir linkRoot;
+    QVERIFY(linkRoot.isValid());
+    QVERIFY(QFile::link(directory.filePath(QStringLiteral("integration")),
+                        linkRoot.filePath(QStringLiteral("integration"))));
+    QCOMPARE(IntegrationBackup::save(linkRoot.path(), api, endpoint, original),
+             IntegrationBackup::Result::Invalid);
+}
+
+void UiTest::integrationRestore()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString oldOrganization = QCoreApplication::organizationName();
+    const QString oldApplication = QCoreApplication::applicationName();
+    const auto oldFormat = QSettings::defaultFormat();
+    QCoreApplication::setOrganizationName(QStringLiteral("IntegrationTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("IntegrationTest"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.filePath(QStringLiteral("settings")));
+    const auto restoreApplication = qScopeGuard([&] {
+        QCoreApplication::setOrganizationName(oldOrganization);
+        QCoreApplication::setApplicationName(oldApplication);
+        QSettings::setDefaultFormat(oldFormat);
+    });
+    const QByteArray oldDataHome = qgetenv("XDG_DATA_HOME");
+    const bool hadDataHome = qEnvironmentVariableIsSet("XDG_DATA_HOME");
+    qputenv("XDG_DATA_HOME", QFile::encodeName(directory.path()));
+    const auto restoreEnvironment = qScopeGuard([&] {
+        if (hadDataHome)
+            qputenv("XDG_DATA_HOME", oldDataHome);
+        else
+            qunsetenv("XDG_DATA_HOME");
+    });
+    const QString backupRoot = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(backupRoot.startsWith(directory.path() + QLatin1Char('/')));
+
+    QTcpServer api;
+    QVERIFY(api.listen(QHostAddress::LocalHost));
+    const QJsonArray original{QStringLiteral("https://resolver.example/private-token")};
+    QJsonArray current = original;
+    int posts = 0;
+    int requests = 0;
+    bool ignorePosts = false;
+    bool failPosts = false;
+    bool unexpectedPostFields = false;
+    QJsonArray fallback;
+    QString upstreamFile;
+    connect(&api, &QTcpServer::newConnection, &api, [&] {
+        while (api.hasPendingConnections()) {
+            auto *socket = api.nextPendingConnection();
+            auto request = std::make_shared<QByteArray>();
+            connect(socket, &QTcpSocket::readyRead, socket, [&, socket, request] {
+                request->append(socket->readAll());
+                const qsizetype headerEnd = request->indexOf("\r\n\r\n");
+                if (headerEnd < 0)
+                    return;
+                qsizetype length = 0;
+                for (const QByteArray &line : request->left(headerEnd).split('\n')) {
+                    if (line.toLower().startsWith("content-length:"))
+                        length = line.mid(15).trimmed().toLongLong();
+                }
+                if (request->size() < headerEnd + 4 + length)
+                    return;
+                ++requests;
+                if (request->startsWith("POST ")) {
+                    ++posts;
+                    const QJsonDocument data = QJsonDocument::fromJson(request->mid(headerEnd + 4, length));
+                    if (data.object().size() != 1 || !data.object().contains(QStringLiteral("upstream_dns")))
+                        unexpectedPostFields = true;
+                    if (!ignorePosts)
+                        current = data.object().value(QStringLiteral("upstream_dns")).toArray();
+                }
+                const QByteArray response = QJsonDocument(QJsonObject{
+                    {QStringLiteral("upstream_dns"), current},
+                    {QStringLiteral("upstream_dns_file"), upstreamFile},
+                    {QStringLiteral("fallback_dns"), fallback}}).toJson(QJsonDocument::Compact);
+                const QByteArray status = failPosts && request->startsWith("POST ")
+                                              ? "500 Error" : "200 OK";
+                socket->write("HTTP/1.1 " + status + "\r\nContent-Length: "
+                              + QByteArray::number(response.size())
+                              + "\r\nConnection: close\r\n\r\n" + response);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    QUdpSocket dns;
+    QVERIFY(dns.bind(QHostAddress::LocalHost, 0));
+    connect(&dns, &QUdpSocket::readyRead, &dns, [&] {
+        while (dns.hasPendingDatagrams()) {
+            QByteArray packet(dns.pendingDatagramSize(), Qt::Uninitialized);
+            QHostAddress source;
+            quint16 sourcePort = 0;
+            if (dns.readDatagram(packet.data(), packet.size(), &source, &sourcePort) >= 12) {
+                packet[2] = static_cast<char>(0x81);
+                packet[3] = static_cast<char>(0x80);
+                packet[7] = 1;
+                packet.append(QByteArray::fromHex("c00c000100010000003c00045db8d822"));
+                dns.writeDatagram(packet, source, sourcePort);
+            }
+        }
+    });
+    IntegrationCard card;
+    QLineEdit *address = nullptr;
+    QSpinBox *port = nullptr;
+    QLabel *health = nullptr;
+    QPushButton *apply = nullptr;
+    QPushButton *restore = nullptr;
+    for (auto *edit : card.findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("AdGuard Home API address"))
+            address = edit;
+    }
+    for (auto *spin : card.findChildren<QSpinBox *>()) {
+        if (spin->accessibleName() == QStringLiteral("dnscrypt-proxy local port"))
+            port = spin;
+    }
+    for (auto *label : card.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Integration health status"))
+            health = label;
+    }
+    for (auto *button : card.findChildren<QPushButton *>()) {
+        if (button->text().startsWith(QStringLiteral("Apply integration")))
+            apply = button;
+        if (button->text().startsWith(QStringLiteral("Restore previous")))
+            restore = button;
+    }
+    QVERIFY(address && port && health && apply && restore);
+    const QString apiAddress = QStringLiteral("http://127.0.0.1:%1").arg(api.serverPort());
+    address->setText(apiAddress);
+    port->setValue(dns.localPort());
+    QVERIFY(QMetaObject::invokeMethod(&card, "runHealthCheck", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 5000);
+    auto answer = [](QMessageBox::StandardButton button) {
+        QTimer::singleShot(0, [button] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (box && box->button(button))
+                box->button(button)->click();
+        });
+    };
+    fallback = QJsonArray{QStringLiteral("192.0.2.1")};
+    answer(QMessageBox::Apply);
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("fallback entries")), 5000);
+    QCOMPARE(posts, 0);
+    QJsonObject backup;
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::NotFound);
+    fallback = {};
+    upstreamFile = QStringLiteral("/some/upstream/file");
+    answer(QMessageBox::Apply);
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 5000);
+    QVERIFY(health->text().contains(QStringLiteral("upstream file")));
+    QCOMPARE(posts, 0);
+    upstreamFile.clear();
+    answer(QMessageBox::Apply);
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("AdGuard Home reports upstream")), 5000);
+    const QJsonArray integrated{QStringLiteral("127.0.0.1:%1").arg(dns.localPort())};
+    QCOMPARE(current, integrated);
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::Ok);
+    QCOMPARE(backup.value(QStringLiteral("upstream_dns")).toArray(), original);
+    QVERIFY(!QSettings().contains(QStringLiteral("integration/backup")));
+    const int firstRequests = requests;
+    answer(QMessageBox::Ok);
+    apply->click();
+    QCOMPARE(requests, firstRequests);
+
+    address->setText(QStringLiteral("http://127.0.0.1:1"));
+    answer(QMessageBox::Ok);
+    restore->click();
+    QCOMPARE(requests, firstRequests);
+    address->setText(apiAddress);
+    current = QJsonArray{QStringLiteral("https://changed.example/dns-query")};
+    answer(QMessageBox::Yes);
+    restore->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("changed since")), 5000);
+    QCOMPARE(posts, 1);
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::Ok);
+    current = integrated;
+    answer(QMessageBox::Yes);
+    restore->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("restored and verified")), 5000);
+    QCOMPARE(current, original);
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::NotFound);
+    ignorePosts = true;
+    answer(QMessageBox::Apply);
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("could not be verified")), 5000);
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::Ok);
+    QVERIFY(!health->text().contains(QStringLiteral("private-token")));
+    QCOMPARE(IntegrationBackup::remove(backupRoot), IntegrationBackup::Result::Ok);
+    ignorePosts = false;
+    failPosts = true;
+    answer(QMessageBox::Apply);
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(health->text().contains(QStringLiteral("may have been applied")), 5000);
+    QCOMPARE(current, integrated);
+    QCOMPARE(IntegrationBackup::load(backupRoot, &backup), IntegrationBackup::Result::Ok);
+    QVERIFY(!unexpectedPostFields);
+    QCOMPARE(IntegrationBackup::remove(backupRoot), IntegrationBackup::Result::Ok);
+    QSettings settings;
+    settings.setValue(QStringLiteral("integration/backup"), QStringLiteral("legacy-private-value"));
+    QString message;
+    QTimer::singleShot(0, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box) {
+            message = box->text();
+            box->accept();
+        }
+    });
+    const int beforeLegacy = requests;
+    restore->click();
+    QCOMPARE(requests, beforeLegacy);
+    QVERIFY(message.contains(settings.fileName()));
+    QVERIFY(!message.contains(QStringLiteral("legacy-private-value")));
+    QVERIFY(settings.contains(QStringLiteral("integration/backup")));
 }
 
 void UiTest::isolatedConfigCheck()

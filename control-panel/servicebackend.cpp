@@ -65,15 +65,15 @@ ServiceBackend backendForInitSystem(InitSystem init)
             const QString appDir = qEnvironmentVariable("APPDIR");
             const QString bundledHelper = appDir.isEmpty()
                 ? QString()
-                : QDir(appDir).filePath(QStringLiteral("usr/libexec/dns-control-helper"));
+                : QDir(appDir).filePath(QStringLiteral("bin/dns-control-helper"));
             if (!bundledHelper.isEmpty() && QFileInfo(bundledHelper).isExecutable())
                 backend.privilegedHelper = bundledHelper;
             else {
-                const QString appBinHelper = appDir.isEmpty()
+                const QString installedHelper = appDir.isEmpty()
                     ? QCoreApplication::applicationDirPath() + QStringLiteral("/dns-control-helper")
-                    : QDir(appDir).filePath(QStringLiteral("usr/bin/dns-control-helper"));
-                if (QFileInfo(appBinHelper).isExecutable())
-                    backend.privilegedHelper = appBinHelper;
+                    : QDir(appDir).filePath(QStringLiteral("usr/libexec/dns-control-helper"));
+                if (QFileInfo(installedHelper).isExecutable())
+                    backend.privilegedHelper = installedHelper;
             }
             return backend;
         }
