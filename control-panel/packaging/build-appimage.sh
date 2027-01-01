@@ -66,7 +66,7 @@ for candidate in \
     "${CMAKE_PREFIX_PATH:-}/usr/lib/x86_64-linux-gnu/qt6/plugins" \
     "/usr/lib/x86_64-linux-gnu/qt6/plugins"; do
     if [ -d "$candidate" ]; then
-        for plugin_dir in platforms xcbglintegrations \
+        for plugin_dir in platforms xcbglintegrations imageformats tls \
                           wayland-decoration-client wayland-graphics-integration-client \
                           wayland-shell-integration; do
             if [ -d "$candidate/$plugin_dir" ]; then
@@ -78,7 +78,7 @@ for candidate in \
 done
 
 set --
-for plugin_dir in platforms xcbglintegrations wayland-decoration-client \
+for plugin_dir in platforms xcbglintegrations imageformats tls wayland-decoration-client \
                   wayland-graphics-integration-client wayland-shell-integration; do
     for plugin in "$APPDIR/usr/plugins/$plugin_dir/"*.so; do
         if [ -f "$plugin" ]; then

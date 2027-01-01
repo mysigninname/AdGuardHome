@@ -26,7 +26,9 @@ The script bundles the executables and their libraries through Sharun, copies
 desktop metadata, and creates an AppDir. It does not verify the Sharun or
 appimagetool binary supplied by the user.
 
-At runtime, `AppRun` preserves normal-user operation and chooses Qt's Wayland
-plugin when available. Qt may fall back to X11/XWayland according to the host
-session. It does not force root execution. The privileged helper remains outside
-the AppImage system install and requires an authorized system helper.
+At runtime, `AppRun` preserves normal-user operation and confines Qt plugin
+searches to the bundled plugins, rather than loading potentially incompatible
+host plugins. Qt selects its platform according to the session; an X11/XWayland
+session can use the bundled X11 plugin. It does not force root execution. The
+privileged helper remains outside the AppImage system install and requires an
+authorized system helper.

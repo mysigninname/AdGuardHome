@@ -13,10 +13,13 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include <QComboBox>
+#include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
+#include <QLibraryInfo>
 #include <QLineEdit>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -24,6 +27,7 @@
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QSettings>
 #include <QScopeGuard>
@@ -46,6 +50,7 @@ class UiTest : public QObject
 
 private slots:
     void preview();
+    void bundledPluginIsolation();
     void openRcStatus();
     void sysvStatus();
     void serviceConfirmation();
@@ -64,6 +69,53 @@ private slots:
     void integrationRestore();
     void isolatedConfigCheck();
 };
+
+void UiTest::bundledPluginIsolation()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString pluginRoot = QLibraryInfo::path(QLibraryInfo::PluginsPath);
+    QVERIFY(QFileInfo::exists(pluginRoot + QStringLiteral("/platforms/libqoffscreen.so")));
+    QVERIFY(QDir().mkpath(directory.filePath(QStringLiteral("usr"))));
+    const QString bundledPlugins = directory.filePath(QStringLiteral("usr/plugins"));
+    const QString foreignPlugins = directory.filePath(QStringLiteral("foreign-plugins"));
+    QVERIFY(QFile::link(pluginRoot, bundledPlugins));
+    QVERIFY(QFile::link(pluginRoot, foreignPlugins));
+
+    QProcess process;
+    process.setProcessChannelMode(QProcess::MergedChannels);
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("APPDIR"), directory.path());
+    environment.insert(QStringLiteral("QT_PLUGIN_PATH"), foreignPlugins);
+    environment.insert(QStringLiteral("QT_QPA_PLATFORM_PLUGIN_PATH"),
+                       bundledPlugins + QStringLiteral("/platforms"));
+    environment.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+    environment.insert(QStringLiteral("QT_DEBUG_PLUGINS"), QStringLiteral("1"));
+    process.setProcessEnvironment(environment);
+    process.start(QCoreApplication::applicationDirPath() + QStringLiteral("/dns-control-panel"));
+    QVERIFY(process.waitForStarted());
+    const auto stopProcess = qScopeGuard([&process] {
+        if (process.state() != QProcess::NotRunning) {
+            process.kill();
+            process.waitForFinished();
+        }
+    });
+
+    QByteArray output;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 5000 && !output.contains("libqoffscreen.so\" loaded library")) {
+        process.waitForReadyRead(200);
+        output += process.readAll();
+        if (process.state() == QProcess::NotRunning)
+            break;
+    }
+    QVERIFY2(output.contains("libqoffscreen.so\" loaded library"), output.constData());
+    QVERIFY2(output.contains(("checking directory path \"" + bundledPlugins + "/platforms\"").toUtf8()),
+             output.constData());
+    QVERIFY2(!output.contains(("checking directory path \"" + foreignPlugins).toUtf8()), output.constData());
+    QVERIFY2(!output.contains(("checking directory path \"" + pluginRoot).toUtf8()), output.constData());
+}
 
 void UiTest::preview()
 {
