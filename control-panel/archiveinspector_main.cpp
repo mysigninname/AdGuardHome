@@ -19,7 +19,7 @@ int main(int argc, char **argv)
     SignatureStatus signatureStatus = SignatureStatus::NotApplicable;
     if (report.ok) {
         signatureStatus = service == ServiceId::DnscryptProxy
-                              ? verifyDnscryptSignature(args.at(2), report.sha256, QStringLiteral("/usr/bin/minisign"))
+                              ? verifyDnscryptSignature(args.at(2), report.sha256, minisignExecutable())
                               : verifyAdguardSignature(args.at(2), report.sha256, QStringLiteral("/usr/bin/gpgv"));
     }
     const QString signature = signatureStatus == SignatureStatus::Verified

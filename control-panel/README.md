@@ -47,6 +47,10 @@ System tray icon** selects either the original icon or a white icon with a
 transparent background; the setting does not change the window icon. The
 white icon is intended for darker tray backgrounds.
 
+Each service card has a service indicator: flashing green for running, static
+red for stopped, failed, or not installed, and grey for unknown status or a
+status check in progress. Text labels identify the state without relying on colour.
+
 On the AdGuard Home tab, **Install AdGuard Home** separates offline installation
 from a local archive and online installation from an official release. Choose
 either path, follow its review steps, and confirm installation separately.
@@ -199,6 +203,17 @@ The viewer is capped at 64 KiB, and logs may contain sensitive network or
 configuration information.
 
 ## Offline local installation
+
+Each offline install section lists matching archives found in the panel's
+`dns-control-download-*` folders under its home directory, including an adjacent
+AppImage `.home` directory. **Refresh downloaded files** checks locally without
+network access; **Inspect selected download** repeats verification and CPU
+checks before installation. File presence alone does not establish validity or
+trust. The system Downloads folder is not scanned.
+
+The AppImage bundles Minisign for dnscrypt-proxy signature verification.
+Unpackaged builds require `/usr/bin/minisign`. Online installation remains
+blocked when verification fails or the verifier is unavailable.
 
 After a successful local archive inspection and CPU match, the archive card
 offers installation. Installation requires `pkexec` and the installed

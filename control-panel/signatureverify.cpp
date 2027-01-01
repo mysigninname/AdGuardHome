@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -25,6 +26,17 @@ QString archiveSha256(const QString &archivePath)
     if (!hash.addData(&file) || file.error() != QFileDevice::NoError)
         return {};
     return QString::fromLatin1(hash.result().toHex());
+}
+
+QString minisignExecutable()
+{
+    const QString appDir = qEnvironmentVariable("APPDIR");
+    if (!appDir.isEmpty()) {
+        const QString bundled = QDir(appDir).filePath(QStringLiteral("bin/minisign"));
+        if (QFileInfo(bundled).isExecutable())
+            return bundled;
+    }
+    return QStringLiteral("/usr/bin/minisign");
 }
 
 namespace {

@@ -12,6 +12,7 @@ enum class SignatureStatus {
 };
 
 QString archiveSha256(const QString &archivePath);
+QString minisignExecutable();
 SignatureStatus verifyDnscryptSignature(const QString &archivePath, const QString &expectedSha256,
                                        const QString &minisignPath);
 SignatureStatus verifyAdguardSignature(const QString &archivePath, const QString &expectedSha256,

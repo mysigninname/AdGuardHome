@@ -188,6 +188,7 @@ private slots:
     void serviceConfirmation();
     void adGuardConnection();
     void archiveInspection();
+    void retainedDownloads();
     void adguardSignedArchive();
     void portChecks();
     void authorizedPortRecheck();
@@ -573,6 +574,13 @@ void UiTest::openRcStatus()
     QVERIFY(buttons.size() > 2);
     QVERIFY(!buttons.first()->isEnabled());
     QVERIFY(buttons.at(1)->isEnabled());
+    auto *runningIndicator = running.findChild<QLabel *>(QStringLiteral("serviceIndicator"));
+    auto *unknownIndicator = unknown.findChild<QLabel *>(QStringLiteral("serviceIndicator"));
+    QVERIFY(runningIndicator && unknownIndicator);
+    QCOMPARE(runningIndicator->property("serviceState").toString(), QStringLiteral("running"));
+    const QString initialColor = runningIndicator->property("indicatorColor").toString();
+    QTRY_VERIFY_WITH_TIMEOUT(runningIndicator->property("indicatorColor").toString() != initialColor, 2000);
+    QCOMPARE(unknownIndicator->property("serviceState").toString(), QStringLiteral("unknown"));
 
     ServiceCard missing(QStringLiteral("AdGuard Home"), ServiceId::AdGuardHome,
                         {InitSystem::OpenRC, QStringLiteral("/bin/false")});
@@ -614,6 +622,13 @@ void UiTest::sysvStatus()
     QVERIFY(stopped.findChildren<QPushButton *>().first()->isEnabled());
     QVERIFY(!stopped.findChildren<QPushButton *>().at(1)->isEnabled());
     QVERIFY(!missing.findChildren<QPushButton *>().first()->isEnabled());
+    auto *indicator = stopped.findChild<QLabel *>(QStringLiteral("serviceIndicator"));
+    auto *missingIndicator = missing.findChild<QLabel *>(QStringLiteral("serviceIndicator"));
+    QVERIFY(indicator && missingIndicator);
+    QCOMPARE(indicator->property("indicatorColor").toString(), QStringLiteral("#da3633"));
+    QCOMPARE(missingIndicator->property("serviceState").toString(), QStringLiteral("stopped"));
+    QTest::qWait(800);
+    QCOMPARE(indicator->property("indicatorColor").toString(), QStringLiteral("#da3633"));
 }
 
 void UiTest::serviceConfirmation()
@@ -774,6 +789,60 @@ void UiTest::adGuardConnection()
     QTest::mouseClick(check, Qt::LeftButton);
     QVERIFY(label->text().startsWith(QStringLiteral("Invalid address")));
     QCOMPARE(requests, 4);
+}
+
+void UiTest::retainedDownloads()
+{
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray oldHome = qgetenv("HOME");
+    const auto restore = qScopeGuard([oldHome] { qputenv("HOME", oldHome); });
+    qputenv("HOME", QFile::encodeName(home.path()));
+    QCOMPARE(QDir::homePath(), home.path());
+    ArchiveCard adguard(QStringLiteral("Offline"), ServiceId::AdGuardHome);
+    ArchiveCard dnscrypt(QStringLiteral("Offline"), ServiceId::DnscryptProxy);
+    auto *files = adguard.findChild<QComboBox *>(QStringLiteral("retainedDownloads"));
+    auto *dnsFiles = dnscrypt.findChild<QComboBox *>(QStringLiteral("retainedDownloads"));
+    auto *status = adguard.findChild<QLabel *>(QStringLiteral("retainedDownloadStatus"));
+    QVERIFY(files && dnsFiles && status);
+    QCOMPARE(files->count(), 0);
+    QVERIFY(status->text().contains(QStringLiteral("No retained archive")));
+    QVERIFY(QDir(home.path()).mkdir(QStringLiteral("dns-control-download-test")));
+    const QString dir = home.filePath(QStringLiteral("dns-control-download-test"));
+    const QString archive = QDir(dir).filePath(QStringLiteral("AdGuardHome_linux_amd64.tar.gz"));
+    QFile file(archive);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("not a valid archive");
+    file.close();
+    QFile dns(QDir(dir).filePath(QStringLiteral("dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz")));
+    QVERIFY(dns.open(QIODevice::WriteOnly));
+    dns.write("archive");
+    dns.close();
+    QVERIFY(QFile::link(archive, QDir(dir).filePath(QStringLiteral("AdGuardHome_linux_link.tar.gz"))));
+    QVERIFY(QMetaObject::invokeMethod(&adguard, "refreshDownloads"));
+    QVERIFY(QMetaObject::invokeMethod(&dnscrypt, "refreshDownloads"));
+    QCOMPARE(files->count(), 1);
+    QCOMPARE(files->currentData().toString(), archive);
+    QCOMPARE(dnsFiles->count(), 1);
+    QVERIFY(status->text().contains(QStringLiteral("must be checked again")));
+    QPushButton *inspect = nullptr;
+    for (auto *button : adguard.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Inspect selected download"))
+            inspect = button;
+    }
+    QVERIFY(inspect && inspect->isEnabled());
+    inspect->click();
+    QLabel *report = nullptr;
+    for (auto *label : adguard.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Archive inspection result"))
+            report = label;
+    }
+    QVERIFY(report);
+    QTRY_VERIFY_WITH_TIMEOUT(report->text().startsWith(QStringLiteral("Inspection failed:")), 7000);
+    QVERIFY(QFile::remove(archive));
+    QVERIFY(QMetaObject::invokeMethod(&adguard, "refreshDownloads"));
+    QCOMPARE(files->count(), 0);
+    QVERIFY(!inspect->isEnabled());
 }
 
 void UiTest::archiveInspection()

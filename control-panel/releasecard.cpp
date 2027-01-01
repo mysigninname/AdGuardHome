@@ -443,10 +443,15 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
             reply->deleteLater();
             return;
         }
-        SignatureStatus status = verifyDnscryptSignature(m_tempArchive, sha,
-                                                         QStringLiteral("/usr/bin/minisign"));
+        SignatureStatus status = verifyDnscryptSignature(m_tempArchive, sha, minisignExecutable());
         if (status != SignatureStatus::Verified) {
-            m_result->setText(tr("Downloaded archive signature verification failed or Minisign is unavailable."));
+            m_result->setText(status == SignatureStatus::ToolUnavailable
+                ? tr("Minisign is unavailable. Use an AppImage that bundles Minisign, or install "
+                     "the system Minisign tool and retry. The archive has not been verified.")
+                : status == SignatureStatus::Failed
+                    ? tr("Downloaded archive signature verification failed. Do not install this archive.")
+                    : tr("The signature verifier could not complete. Check the verifier installation "
+                         "and retry. The archive has not been verified."));
             m_download->setEnabled(true);
             reply->deleteLater();
             return;

@@ -52,12 +52,19 @@ cmake "$@"
 cmake --build "$BUILD/cmake" -j2
 DESTDIR="$APPDIR" cmake --install "$BUILD/cmake"
 
+MINISIGN="${MINISIGN:-$(command -v minisign || true)}"
+if [ -z "$MINISIGN" ] || [ ! -x "$MINISIGN" ]; then
+    echo "Minisign not found. Set MINISIGN=/path/to/minisign to bundle the release verifier." >&2
+    exit 2
+fi
+cp "$MINISIGN" "$APPDIR/usr/bin/minisign"
 "$SHARUN" lib4bin --with-sharun --hard-links --with-hooks --strip \
     --dst-dir "$APPDIR" \
     "$APPDIR/usr/bin/dns-control-panel" \
     "$APPDIR/usr/bin/dns-archive-inspector" \
     "$APPDIR/usr/bin/dns-config-sandbox" \
-    "$APPDIR/usr/libexec/dns-control-helper"
+    "$APPDIR/usr/libexec/dns-control-helper" \
+    "$APPDIR/usr/bin/minisign"
 
 mkdir -p "$APPDIR/usr/plugins/platforms" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 PLUGIN_ROOTS="${QT_PLUGIN_ROOTS:-}"

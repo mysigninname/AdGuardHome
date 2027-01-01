@@ -2,9 +2,11 @@
 #include "archivefixture.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QtTest>
 
 namespace {
@@ -29,12 +31,32 @@ class SignatureVerifyTest : public QObject
 
 private slots:
     void archiveHash();
+    void bundledMinisign();
     void missingAndErrors();
     void mockVerifier();
     void officialFixture();
     void adguardCases();
     void adguardOfficialFixture();
 };
+
+void SignatureVerifyTest::bundledMinisign()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray oldAppDir = qgetenv("APPDIR");
+    const auto restore = qScopeGuard([oldAppDir] {
+        if (oldAppDir.isNull())
+            qunsetenv("APPDIR");
+        else
+            qputenv("APPDIR", oldAppDir);
+    });
+    qputenv("APPDIR", QFile::encodeName(dir.path()));
+    QCOMPARE(minisignExecutable(), QStringLiteral("/usr/bin/minisign"));
+    QVERIFY(QDir(dir.path()).mkdir(QStringLiteral("bin")));
+    const QString verifier = dir.filePath(QStringLiteral("bin/minisign"));
+    QVERIFY(writeFile(verifier, "#!/bin/sh\nexit 0\n", true));
+    QCOMPARE(minisignExecutable(), verifier);
+}
 
 void SignatureVerifyTest::archiveHash()
 {

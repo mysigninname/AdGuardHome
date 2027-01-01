@@ -7,6 +7,7 @@
 class QLabel;
 class QProcess;
 class QPushButton;
+class QComboBox;
 
 class ArchiveCard : public QGroupBox
 {
@@ -18,6 +19,7 @@ public:
 
 private:
     void chooseArchive();
+    Q_INVOKABLE void refreshDownloads();
     Q_INVOKABLE void inspect(const QString &path);
     void finish(QProcess *process);
     void install();
@@ -37,4 +39,7 @@ private:
     QByteArray m_output;
     bool m_timedOut = false;
     bool m_tooMuchOutput = false;
+    QLabel *m_downloadStatus;
+    QComboBox *m_downloads;
+    QPushButton *m_inspectDownload;
 };

@@ -30,6 +30,23 @@ ServiceCard::ServiceCard(const QString &name, ServiceId service, const ServiceBa
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(m_status);
 
+    auto *indicators = new QGroupBox(tr("Service indicator"), this);
+    auto *indicatorLayout = new QHBoxLayout(indicators);
+    m_indicator = new QLabel(indicators);
+    m_indicator->setObjectName(QStringLiteral("serviceIndicator"));
+    m_indicator->setFixedSize(16, 16);
+    m_indicatorText = new QLabel(tr("Status unknown"), indicators);
+    indicatorLayout->addWidget(m_indicator);
+    indicatorLayout->addWidget(m_indicatorText);
+    indicatorLayout->addStretch();
+    layout->addWidget(indicators);
+    m_flashTimer = new QTimer(this);
+    m_flashTimer->setInterval(750);
+    connect(m_flashTimer, &QTimer::timeout, this, [this] {
+        m_flashBright = !m_flashBright;
+        updateIndicator();
+    });
+
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(m_start);
     buttons->addWidget(m_stop);
@@ -63,6 +80,7 @@ void ServiceCard::setBackend(const ServiceBackend &backend)
         return;
     m_backend = backend;
     m_available = false;
+    m_state.clear();
     refresh();
 }
 
@@ -77,12 +95,40 @@ void ServiceCard::setBusy(bool busy)
     m_logs->setEnabled(!busy);
     m_uninstall->setEnabled(!busy && m_available);
     m_refresh->setEnabled(!busy);
+    updateIndicator();
+}
+
+void ServiceCard::updateIndicator()
+{
+    const bool running = m_state == QLatin1String("running") || m_state == QLatin1String("active");
+    const bool stopped = m_state == QLatin1String("stopped") || m_state == QLatin1String("inactive")
+                         || m_state == QLatin1String("failed") || m_state == QLatin1String("not-found");
+    QString color = QStringLiteral("#8b949e");
+    if (running) {
+        color = m_flashBright ? QStringLiteral("#2ea043") : QStringLiteral("#164b24");
+        if (!m_flashTimer->isActive())
+            m_flashTimer->start();
+    } else {
+        m_flashTimer->stop();
+        m_flashBright = true;
+        if (stopped)
+            color = QStringLiteral("#da3633");
+    }
+    const QString state = running ? QStringLiteral("running")
+                                 : stopped ? QStringLiteral("stopped") : QStringLiteral("unknown");
+    m_indicator->setProperty("serviceState", state);
+    m_indicator->setProperty("indicatorColor", color);
+    m_indicator->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 8px;").arg(color));
+    const QString text = running ? tr("Running") : stopped ? tr("Not running") : tr("Status unknown");
+    m_indicatorText->setText(text);
+    m_indicator->setAccessibleName(text);
 }
 
 void ServiceCard::refresh()
 {
     if (m_busy)
         return;
+    m_state.clear();
     if (m_backend.init == InitSystem::Unknown || m_backend.program.isEmpty()) {
         m_available = false;
         m_status->setText(tr("Unable to identify a supported active service manager or find its tools. "
@@ -97,6 +143,7 @@ void ServiceCard::refresh()
         const QFileInfo script(QDir(m_backend.initScriptDirectory).filePath(serviceName(m_service)));
         if (!script.exists()) {
             m_available = false;
+            m_state = QStringLiteral("not-found");
             m_status->setText(tr("Service script not found at %1. The service may not be installed "
                                  "for SysVinit, or a different service manager may be active. "
                                  "Check the selected manager and use the installation section if needed.")
@@ -134,6 +181,7 @@ void ServiceCard::refresh()
                 setBusy(false);
             } else if (code == 1) {
                 m_available = false;
+                m_state = QStringLiteral("not-found");
                 m_status->setText(tr("Service not found. Install it separately, then refresh."));
                 setBusy(false);
             } else {
@@ -180,6 +228,7 @@ void ServiceCard::finishStatus(QProcess *process, bool started)
             m_status->setText(tr("Service state: %1").arg(status.activeState.toHtmlEscaped()));
         }
     } else if (status.kind == ServiceStatus::NotFound) {
+        m_state = QStringLiteral("not-found");
         m_status->setText(tr("Service not found. Install it separately, then refresh."));
     } else {
         m_status->setText(tr("Unable to read service status. Check that the service manager is "

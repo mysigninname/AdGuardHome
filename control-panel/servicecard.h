@@ -29,6 +29,7 @@ private:
     void showLogs();
     void finishStatus(QProcess *process, bool started);
     void setBusy(bool busy);
+    void updateIndicator();
 
     const ServiceId m_service;
     ServiceBackend m_backend;
@@ -43,4 +44,8 @@ private:
     bool m_busy = false;
     bool m_available = false;
     QString m_state;
+    QLabel *m_indicator;
+    QLabel *m_indicatorText;
+    QTimer *m_flashTimer;
+    bool m_flashBright = true;
 };

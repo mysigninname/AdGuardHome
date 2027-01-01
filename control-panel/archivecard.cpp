@@ -3,6 +3,7 @@
 #include "portcheck.h"
 
 #include <QCoreApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QJsonDocument>
@@ -48,11 +49,75 @@ ArchiveCard::ArchiveCard(const QString &name, ServiceId service, QWidget *parent
     if (m_service == ServiceId::DnscryptProxy) {
         layout->addWidget(adviceButton(tr("Offline signature verification"),
             tr("To check a detached signature offline, place the .minisig file beside the archive "
-               "with the same filename plus .minisig. The system Minisign tool is required."),
+               "with the same filename plus .minisig. The bundled or system Minisign tool is required."),
             this));
     }
     connect(m_choose, &QPushButton::clicked, this, &ArchiveCard::chooseArchive);
     connect(m_install, &QPushButton::clicked, this, &ArchiveCard::install);
+
+    auto *downloads = new QGroupBox(tr("Previously downloaded archives"), this);
+    auto *downloadsLayout = new QVBoxLayout(downloads);
+    m_downloadStatus = new QLabel(downloads);
+    m_downloadStatus->setObjectName(QStringLiteral("retainedDownloadStatus"));
+    m_downloadStatus->setWordWrap(true);
+    m_downloads = new QComboBox(downloads);
+    m_downloads->setObjectName(QStringLiteral("retainedDownloads"));
+    m_downloads->setAccessibleName(tr("Previously downloaded archives"));
+    m_inspectDownload = new QPushButton(tr("Inspect selected download"), downloads);
+    auto *refresh = new QPushButton(tr("Refresh downloaded files"), downloads);
+    downloadsLayout->addWidget(m_downloadStatus);
+    downloadsLayout->addWidget(m_downloads);
+    downloadsLayout->addWidget(m_inspectDownload);
+    downloadsLayout->addWidget(refresh);
+    layout->insertWidget(0, downloads);
+    connect(refresh, &QPushButton::clicked, this, &ArchiveCard::refreshDownloads);
+    connect(m_inspectDownload, &QPushButton::clicked, this, [this] {
+        inspect(m_downloads->currentData().toString());
+    });
+    refreshDownloads();
+}
+
+void ArchiveCard::refreshDownloads()
+{
+    const QString selected = m_downloads->currentData().toString();
+    m_downloads->clear();
+    const QDir home(QDir::homePath());
+    bool unreadable = !QFileInfo(home.path()).isReadable();
+    const QString pattern = m_service == ServiceId::AdGuardHome
+        ? QStringLiteral("AdGuardHome_linux_*.tar.gz")
+        : QStringLiteral("dnscrypt-proxy-linux_*.tar.gz");
+    const auto directories = home.entryInfoList({QStringLiteral("dns-control-download-*")},
+                                                QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    for (const QFileInfo &directory : directories) {
+        if (!directory.isReadable()) {
+            unreadable = true;
+            continue;
+        }
+        const auto files = QDir(directory.filePath()).entryInfoList({pattern},
+            QDir::Files | QDir::NoSymLinks, QDir::Time);
+        for (const QFileInfo &file : files) {
+            if (!file.isReadable()) {
+                unreadable = true;
+                continue;
+            }
+            m_downloads->addItem(file.fileName() + QStringLiteral(" - ") + directory.fileName(),
+                                 file.absoluteFilePath());
+            m_downloads->setItemData(m_downloads->count() - 1, file.absoluteFilePath(), Qt::ToolTipRole);
+        }
+    }
+    const int index = m_downloads->findData(selected);
+    if (index >= 0)
+        m_downloads->setCurrentIndex(index);
+    const bool present = m_downloads->count() > 0;
+    m_downloads->setVisible(present);
+    m_inspectDownload->setEnabled(present);
+    m_downloadStatus->setText(present
+        ? tr("%n local archive(s) found. No online download is needed to inspect these files. "
+             "Verification and CPU compatibility must be checked again.", nullptr, m_downloads->count())
+        : tr("No retained archive found for this service in the panel's download folders."));
+    if (unreadable)
+        m_downloadStatus->setText(m_downloadStatus->text()
+            + tr("\nSome download folders or files could not be read. Check their permissions."));
 }
 
 void ArchiveCard::setBackend(const ServiceBackend &backend)
@@ -327,8 +392,8 @@ void ArchiveCard::finish(QProcess *process)
             verification = m_service == ServiceId::AdGuardHome
                                ? tr("UNVERIFIED: /usr/bin/gpgv is unavailable. Install GnuPG verification "
                                     "tools and inspect again.")
-                               : tr("UNVERIFIED: a signature was found, but /usr/bin/minisign is unavailable. "
-                                    "Install Minisign and inspect again.");
+                               : tr("UNVERIFIED: a signature was found, but Minisign is unavailable. "
+                                    "Use an AppImage that bundles Minisign or install Minisign and inspect again.");
         } else if (signature == QLatin1String("not-found")) {
             m_verification = tr("Unverified: no signature found.");
             verification = m_service == ServiceId::AdGuardHome

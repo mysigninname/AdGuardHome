@@ -6,6 +6,7 @@ The build script does not download tools or claim compatibility. It requires:
 - CMake, Qt 6 development files, libarchive, and zlib development files
 - a preinstalled Sharun executable
 - a preinstalled `appimagetool`
+- a preinstalled Minisign executable (or set `MINISIGN` to its path)
 - Qt Wayland and X11 platform plugins available to the build environment
 - matching OpenSSL 3 `libssl.so.3` and `libcrypto.so.3` runtime libraries
 - `rsvg-convert` for the desktop PNG icon
