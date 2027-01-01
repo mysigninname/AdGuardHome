@@ -22,6 +22,7 @@
 #include <QSysInfo>
 
 #include "archiveinspect.h"
+#include "portcheck.h"
 
 namespace {
 const char *adguardName = "AdGuardHome";
@@ -919,6 +920,17 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "This helper must be authorized by the system.\n");
         return 77;
     }
+    if (argc == 4 && ::strcmp(argv[1], "check-port") == 0) {
+        QHostAddress address;
+        bool ok = false;
+        const uint port = QString::fromLatin1(argv[3]).toUInt(&ok);
+        if (!address.setAddress(QString::fromLatin1(argv[2])) || !ok || port == 0 || port > 65535)
+            return 64;
+        const PortCheck result = checkDnsPort(address, static_cast<quint16>(port));
+        std::printf("%d %d %d %d\n", static_cast<int>(result.tcp.state), result.tcp.errorCode,
+                    static_cast<int>(result.udp.state), result.udp.errorCode);
+        return 0;
+    }
     if (argc == 6 && ::strcmp(argv[1], "install") == 0) {
         if (!validInit(argv[2]) || !validService(argv[3]) || !validDigest(argv[5]))
             return 64;
@@ -949,6 +961,7 @@ int main(int argc, char **argv)
     }
     if (argc != 4) {
         std::fprintf(stderr, "Usage: dns-control-helper <manager> <action> <service>\n"
+                             "       dns-control-helper check-port <numeric-address> <port>\n"
                              "       dns-control-helper install <manager> <service> <archive> <sha256>\n"
                              "       dns-control-helper uninstall <manager> <service> <keep-config|delete-config>\n");
         return 64;

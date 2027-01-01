@@ -7,6 +7,8 @@
 #include <QSysInfo>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include "archivefixture.h"
@@ -17,6 +19,7 @@ class PrivilegedHelperTest : public QObject
 
 private slots:
     void rejectsInvalidProtocol();
+    void authorizedPortCheck();
     void failedStopPreservesFiles();
     void uninstallFailuresPreserveRemainingFiles();
     void archiveSnapshot();
@@ -64,6 +67,35 @@ void PrivilegedHelperTest::rejectsInvalidProtocol()
                                         QStringLiteral("AdGuardHome"),
                                         QStringLiteral("invalid-choice")}),
              geteuid() == 0 ? 64 : 77);
+}
+
+void PrivilegedHelperTest::authorizedPortCheck()
+{
+    if (geteuid() != 0)
+        QSKIP("The privileged helper requires root.");
+    const QString helper = QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    QCOMPARE(QProcess::execute(helper, {QStringLiteral("check-port"), QStringLiteral("localhost"),
+                                        QStringLiteral("53")}), 64);
+    QCOMPARE(QProcess::execute(helper, {QStringLiteral("check-port"), QStringLiteral("127.0.0.1"),
+                                        QStringLiteral("0")}), 64);
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    QVERIFY(fd >= 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    QVERIFY(::bind(fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == 0);
+    socklen_t size = sizeof(local);
+    QVERIFY(::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &size) == 0);
+    QProcess process;
+    process.start(helper, {QStringLiteral("check-port"), QStringLiteral("127.0.0.1"),
+                           QString::number(ntohs(local.sin_port))});
+    QVERIFY(process.waitForFinished(5000));
+    QCOMPARE(process.exitCode(), 0);
+    const auto output = process.readAllStandardOutput().split(' ');
+    QCOMPARE(output.size(), 4);
+    QCOMPARE(output.at(0), QByteArray("1"));
+    ::close(fd);
 }
 
 void PrivilegedHelperTest::installPreflight()

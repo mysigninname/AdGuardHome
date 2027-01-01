@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -59,11 +60,29 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
       m_dnscrypt(name.contains(QStringLiteral("dnscrypt"), Qt::CaseInsensitive))
 {
     auto *layout = new QVBoxLayout(this);
-    auto *sourceLabel = new QLabel(tr("Official source: %1").arg(source), this);
-    sourceLabel->setTextFormat(Qt::PlainText);
+    auto *sourceLabel = new QLabel(this);
+    const QUrl releasePage(source);
+    if (releasePage.scheme() == QLatin1String("https")
+        && releasePage.host() == QLatin1String("github.com")) {
+        sourceLabel->setText(tr("Official releases: <a href=\"%1\">Open download page</a>")
+                                 .arg(releasePage.toString().toHtmlEscaped()));
+        sourceLabel->setTextFormat(Qt::RichText);
+        sourceLabel->setOpenExternalLinks(true);
+    } else {
+        sourceLabel->setText(tr("Official source: %1").arg(source));
+        sourceLabel->setTextFormat(Qt::PlainText);
+    }
     sourceLabel->setWordWrap(true);
     layout->addWidget(sourceLabel);
+    auto *format = new QLabel(m_dnscrypt
+        ? tr("Select the Linux .tar.gz archive for your CPU, named dnscrypt-proxy-linux_<architecture>-<version>.tar.gz.")
+        : tr("Select the Linux .tar.gz archive for your CPU, named AdGuardHome_linux_<architecture>.tar.gz."),
+        this);
+    format->setTextFormat(Qt::PlainText);
+    format->setWordWrap(true);
+    layout->addWidget(format);
     connect(m_button, &QPushButton::clicked, this, &ReleaseCard::check);
+    m_button->setProperty("primaryAction", true);
     layout->addWidget(m_button);
     m_download->setEnabled(false);
     m_update->setEnabled(false);
@@ -123,6 +142,10 @@ void ReleaseCard::showRelease()
 void ReleaseCard::check()
 {
     m_latestVersion.clear();
+    m_assetUrl.clear();
+    m_downloadReady = false;
+    m_download->setEnabled(false);
+    m_update->setEnabled(false);
     m_button->setEnabled(false);
     m_result->setText(tr("Checking the official release source…"));
     QNetworkRequest request(m_apiUrl);
@@ -246,6 +269,15 @@ void ReleaseCard::download()
         m_result->setText(tr("The release asset name was not recognized as a safe file name."));
         return;
     }
+    if (QMessageBox::question(this, tr("Download official release"),
+                              tr("Download %1 (%2) from the project's official GitHub release?\n\n"
+                                 "The archive and any required verification file will be downloaded "
+                                 "to a temporary directory. No service is installed without a separate confirmation.")
+                                  .arg(m_assetName, m_latestVersion),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes)
+        return;
+    m_button->setEnabled(false);
     m_download->setEnabled(false);
     m_update->setEnabled(false);
     m_downloadReady = false;
@@ -268,6 +300,7 @@ void ReleaseCard::downloadUrl(const QUrl &url)
             && url.host() != QLatin1String("api.github.com"))) {
         m_result->setText(tr("The download URL was not on an expected official GitHub host."));
         m_download->setEnabled(true);
+        m_button->setEnabled(true);
         return;
     }
     QNetworkRequest request(url);
@@ -292,6 +325,11 @@ void ReleaseCard::downloadUrl(const QUrl &url)
 
 void ReleaseCard::finishDownload(QNetworkReply *reply)
 {
+    bool continues = false;
+    const auto finish = qScopeGuard([this, &continues] {
+        if (!continues)
+            m_button->setEnabled(true);
+    });
     m_downloadData.append(reply->readAll());
     const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     if (httpStatus >= 300 && httpStatus < 400) {
@@ -303,6 +341,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
             m_download->setEnabled(true);
             return;
         }
+        continues = true;
         downloadUrl(location);
         return;
     }
@@ -393,6 +432,7 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         m_downloadingSignature = true;
         m_tempSignature = m_tempArchive + QStringLiteral(".minisig");
         m_result->setText(tr("Archive downloaded. Downloading the official Minisign signature…"));
+        continues = true;
         downloadUrl(QUrl::fromUserInput(m_signatureUrl));
         reply->deleteLater();
         return;
@@ -445,9 +485,13 @@ void ReleaseCard::update()
                                             : QStringLiteral("AdGuard Home"),
                                  m_assetName),
                         QMessageBox::Cancel | QMessageBox::Yes, this);
+    if (m_backend.inferred)
+        confirm.setInformativeText(tr("SysVinit was inferred, not verified from the running init executable. "
+                                      "Confirm it is active before continuing."));
     confirm.setDefaultButton(QMessageBox::Cancel);
     if (confirm.exec() != QMessageBox::Yes)
         return;
+    m_button->setEnabled(false);
     m_update->setEnabled(false);
     m_download->setEnabled(false);
     m_result->setText(tr("Requesting authorization and installing the verified download…"));
@@ -456,6 +500,7 @@ void ReleaseCard::update()
         if (error != QProcess::FailedToStart)
             return;
         m_result->setText(tr("Could not start pkexec. Check polkit and try again."));
+        m_button->setEnabled(true);
         m_download->setEnabled(true);
         m_update->setEnabled(m_downloadReady);
         process->deleteLater();
@@ -502,6 +547,7 @@ void ReleaseCard::update()
         }
         m_download->setEnabled(true);
         m_update->setEnabled(m_downloadReady);
+        m_button->setEnabled(true);
         process->deleteLater();
     });
     QStringList arguments{helper, QStringLiteral("install")};

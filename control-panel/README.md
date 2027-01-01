@@ -28,6 +28,24 @@ settings editing, live resolver-schema discovery, and real cross-distribution
 testing remain incomplete. Installation and configuration actions require
 explicit confirmation and never change system DNS or firewall settings silently.
 
+## Navigating the panel
+
+The Start here tab contains service-manager selection and DNS port checks.
+AdGuard Home and dnscrypt-proxy each have their own management, archive, and
+release controls; the Integration tab is optional. All tabs remain accessible
+in any order. Tips and guidance buttons open additional explanations. Appearance
+settings are in the top menu.
+
+Automatic detection checks the active init system and its manager. On SysVinit,
+if the running PID 1 executable cannot be read, the panel may infer SysVinit
+from PID 1's name, `/etc/inittab`, and the installed `/sbin/init` binary. This
+is labelled as inferred: confirm the active manager before changing services.
+If a service script is missing, verify the manager and install that service if
+needed. The panel does not create service scripts until installation is
+explicitly confirmed. SysV log viewing checks the service's optional log file
+and matching entries in readable system logs; logging destinations vary by
+system and permissions.
+
 ## Checking DNS ports
 
 Enter the numeric IP address and port each service is intended to listen on.
@@ -36,6 +54,10 @@ configuration. If the port is in use, another DNS server or local resolver may
 already be using it. Choose another address or port, or stop the conflicting
 service if appropriate. Permission errors and other failures are reported as
 unknown, not as available.
+If permission prevents an unprivileged bind, **Check with authorization**
+asks for permission to repeat the bind with the privileged helper. It opens no
+listener and changes no configuration. Cancellation, missing authorization
+tools, or a failed check leave the result unknown.
 
 Checks are specific to one address family and run in the control panel's
 network namespace. IPv6 checks use IPv6-only sockets; also check IPv4 if the
@@ -60,6 +82,13 @@ A release tag from the API does not verify an artifact. Offline management and
 archive inspection do not depend on this check. Redirects are not followed;
 connection, rate-limit, and unrecognized-response failures are reported without
 changing local services.
+
+Each product's release section links to its official GitHub releases page and
+shows the expected Linux `.tar.gz` filename pattern. Alternatively, request an
+online release check and explicitly confirm downloading the selected
+architecture-specific archive and required verification files. Installation
+requires another confirmation; existing installations are not updated by this
+preview.
 
 ## Checking dnscrypt-proxy configuration
 

@@ -1,4 +1,5 @@
 #include "archivecard.h"
+#include "advicebutton.h"
 #include "portcheck.h"
 
 #include <QCoreApplication>
@@ -30,16 +31,16 @@ ArchiveCard::ArchiveCard(const QString &name, ServiceId service, QWidget *parent
     m_report->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     m_report->setAccessibleName(tr("Archive inspection result"));
     layout->addWidget(m_file);
+    m_choose->setProperty("primaryAction", true);
     layout->addWidget(m_choose);
     m_install->setEnabled(false);
     layout->addWidget(m_install);
     layout->addWidget(m_report);
     if (m_service == ServiceId::DnscryptProxy) {
-        auto *help = new QLabel(tr("To check a detached signature offline, place the .minisig file "
-                                   "beside the archive with the same filename plus .minisig. "
-                                   "The system Minisign tool is required."), this);
-        help->setWordWrap(true);
-        layout->addWidget(help);
+        layout->addWidget(adviceButton(tr("Offline signature verification"),
+            tr("To check a detached signature offline, place the .minisig file beside the archive "
+               "with the same filename plus .minisig. The system Minisign tool is required."),
+            this));
     }
     connect(m_choose, &QPushButton::clicked, this, &ArchiveCard::chooseArchive);
     connect(m_install, &QPushButton::clicked, this, &ArchiveCard::install);
@@ -168,6 +169,9 @@ void ArchiveCard::install()
                                  m_selectedPath, m_sha256, m_architecture, destination, manager,
                                  portText(port53), m_verification),
                         QMessageBox::Cancel | QMessageBox::Yes, this);
+    if (m_backend.inferred)
+        confirm.setInformativeText(tr("SysVinit was inferred, not verified from the running init executable. "
+                                      "Confirm it is active before continuing."));
     confirm.setDefaultButton(QMessageBox::Cancel);
     if (confirm.exec() != QMessageBox::Yes)
         return;

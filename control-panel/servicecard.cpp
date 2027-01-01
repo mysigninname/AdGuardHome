@@ -95,8 +95,10 @@ void ServiceCard::refresh()
         const QFileInfo script(QDir(m_backend.initScriptDirectory).filePath(serviceName(m_service)));
         if (!script.exists()) {
             m_available = false;
-            m_status->setText(tr("Service script not found. Install the service separately, "
-                                 "then refresh."));
+            m_status->setText(tr("Service script not found at %1. The service may not be installed "
+                                 "for SysVinit, or a different service manager may be active. "
+                                 "Check the selected manager and use the installation section if needed.")
+                                  .arg(script.filePath()));
             setBusy(false);
             return;
         }
@@ -215,6 +217,11 @@ void ServiceCard::showLogs()
     auto *timeout = new QTimer(process);
     timeout->setSingleShot(true);
     connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    connect(process, &QProcess::errorOccurred, &dialog, [text](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            text->setPlainText(QObject::tr("The system log viewer could not be started. "
+                                           "Check that it is installed and accessible."));
+    });
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &dialog,
             [text, process, &output](int code, QProcess::ExitStatus status) {
         output.append(process->readAllStandardOutput());
@@ -241,13 +248,38 @@ void ServiceCard::showLogs()
                                  ? QStringLiteral("/var/log/AdGuardHome.log")
                                  : QStringLiteral("/var/log/dnscrypt-proxy.log");
         QFile file(path);
-        if (!file.open(QIODevice::ReadOnly)) {
-            text->setPlainText(tr("Logs are unavailable or permission denied. "
-                                  "Check %1 with a system log viewer.").arg(path));
-        } else {
+        if (file.open(QIODevice::ReadOnly)) {
             file.seek(qMax<qint64>(0, file.size() - 65536));
             const QByteArray tail = file.read(65536);
-            text->setPlainText(QString::fromUtf8(tail));
+            text->setPlainText(tail.isEmpty() ? tr("The service log is empty.")
+                                               : QString::fromUtf8(tail));
+        } else {
+            bool readable = false;
+            QByteArray matching;
+            for (const QString &systemPath : {QStringLiteral("/var/log/syslog"),
+                                              QStringLiteral("/var/log/messages")}) {
+                QFile systemLog(systemPath);
+                if (!systemLog.open(QIODevice::ReadOnly))
+                    continue;
+                readable = true;
+                systemLog.seek(qMax<qint64>(0, systemLog.size() - 65536));
+                const auto lines = systemLog.read(65536).split('\n');
+                for (const QByteArray &line : lines) {
+                    if (line.toLower().contains(serviceName(m_service).toUtf8().toLower()))
+                        matching += line + '\n';
+                }
+            }
+            if (!matching.isEmpty())
+                text->setPlainText(QString::fromUtf8(matching.right(65536)));
+            else if (readable)
+                text->setPlainText(tr("No matching entries were found in the accessible system logs. "
+                                      "The service may be stopped, may not log there, or may not be installed. "
+                                      "The optional file %1 could not be opened.").arg(path));
+            else
+                text->setPlainText(tr("No service log or readable system log was found. "
+                                      "The optional file %1 may not exist or may require permission. "
+                                      "Check the service's logging configuration and system log viewer.")
+                                       .arg(path));
         }
     } else if (m_backend.init == InitSystem::OpenRC
                && QFileInfo(QStringLiteral("/usr/bin/journalctl")).isExecutable()) {
@@ -301,6 +333,9 @@ void ServiceCard::runUninstall()
                            "can interrupt DNS resolution.")
                             .arg(title(), servicePath, directory, name, configPaths),
                         QMessageBox::Cancel | QMessageBox::Yes, this);
+    if (m_backend.inferred)
+        confirm.setInformativeText(tr("SysVinit was inferred, not verified from the running init executable. "
+                                      "Confirm it is active before continuing."));
     confirm.setDefaultButton(QMessageBox::Cancel);
     auto *deleteConfig = new QCheckBox(tr("Delete configuration and data"), &confirm);
     deleteConfig->setChecked(false);
@@ -388,10 +423,13 @@ void ServiceCard::runAction(ServiceAction action)
     }
     if (actionText.isEmpty())
         return;
-    const QString explanation = tr("Request authorization to %1 %2?\n\n"
+    QString explanation = tr("Request authorization to %1 %2?\n\n"
                                    "If the services are linked, stopping or restarting either "
                                    "service may interrupt DNS resolution.")
                                     .arg(actionText, title());
+    if (m_backend.inferred)
+        explanation += tr("\n\nSysVinit was inferred, not verified from the running init executable. "
+                          "Confirm it is active before continuing.");
     if (QMessageBox::question(this, tr("Confirm service action"), explanation,
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.17)
-project(dns_control_panel VERSION 0.1.3 LANGUAGES CXX)
+project(dns_control_panel VERSION 0.1.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,8 +60,8 @@ target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArc
 
 add_executable(dns-config-sandbox configcheck_sandbox.cpp)
 
-add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h)
-target_link_libraries(dns-control-helper PRIVATE Qt6::Core LibArchive::LibArchive ZLIB::ZLIB)
+add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h)
+target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
 install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
 

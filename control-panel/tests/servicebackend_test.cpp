@@ -13,6 +13,7 @@ class ServiceBackendTest : public QObject
 
 private slots:
     void detect();
+    void sysvSignature();
     void commands();
     void status();
     void appImageHelper();
@@ -29,6 +30,23 @@ void ServiceBackendTest::detect()
     QCOMPARE(identifyInit(false, true, QString(), false), InitSystem::Unknown);
     QCOMPARE(identifyInit(false, true, QStringLiteral("/usr/bin/tini"), false), InitSystem::Unknown);
     QCOMPARE(identifyInit(false, false, QStringLiteral("/usr/bin/tini"), false), InitSystem::Unknown);
+}
+
+void ServiceBackendTest::sysvSignature()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("init"));
+    QVERIFY(!hasSysvInitSignature(path));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("INIT_VERSION=sysvinit-3.0") > 0);
+    file.close();
+    QVERIFY(hasSysvInitSignature(path));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QVERIFY(file.write("not sysvinit") > 0);
+    file.close();
+    QVERIFY(!hasSysvInitSignature(path));
 }
 
 void ServiceBackendTest::appImageHelper()

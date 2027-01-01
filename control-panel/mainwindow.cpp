@@ -1,4 +1,5 @@
 #include "mainwindow.h"
+#include "advicebutton.h"
 #include "archivecard.h"
 #include "configcheckcard.h"
 #include "configdraftdialog.h"
@@ -9,12 +10,14 @@
 #include "versioncard.h"
 
 #include <QApplication>
+#include <QActionGroup>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMenuBar>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -24,6 +27,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QTimer>
+#include <QTabWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -36,6 +40,11 @@ MainWindow::MainWindow(QWidget *parent)
     m_network->setProxy(QNetworkProxy::NoProxy);
     setWindowTitle(tr("DNS Control Panel"));
     resize(720, 600);
+    setStyleSheet(QStringLiteral(
+        "QPushButton[primaryAction=\"true\"] { background-color: #238636; color: white; "
+        "border: 1px solid #1a7f37; border-radius: 4px; padding: 5px 10px; } "
+        "QPushButton[primaryAction=\"true\"]:hover { background-color: #2ea043; } "
+        "QPushButton[primaryAction=\"true\"]:disabled { background-color: #57635b; color: #dddddd; }"));
     auto *content = new QWidget(this);
     auto *layout = new QVBoxLayout(content);
 
@@ -45,25 +54,58 @@ MainWindow::MainWindow(QWidget *parent)
                              content);
     intro->setWordWrap(true);
     layout->addWidget(intro);
+    auto *tabs = new QTabWidget(content);
+    tabs->setAccessibleName(tr("Control panel sections"));
+    layout->addWidget(tabs);
+    const auto addPage = [this, tabs](const QString &title) {
+        auto *page = new QWidget(tabs);
+        auto *pageLayout = new QVBoxLayout(page);
+        auto *scroll = new QScrollArea(tabs);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(page);
+        tabs->addTab(scroll, title);
+        return pageLayout;
+    };
+    auto *overviewLayout = addPage(tr("Start here"));
+    auto *adguardLayout = addPage(tr("AdGuard Home"));
+    auto *dnscryptLayout = addPage(tr("dnscrypt-proxy"));
+    auto *integrationLayout = addPage(tr("Integration"));
+    overviewLayout->addWidget(adviceButton(tr("Suggested workflow"),
+        tr("1. Check the detected service manager and DNS port.\n"
+           "2. Choose either product tab to inspect a local archive or check official releases.\n"
+           "3. Install or manage each service independently.\n"
+           "4. Use Integration only if you want to connect them.\n\n"
+           "All sections remain available; completing a step does not unlock or change anything."),
+        content));
     auto *manager = new QComboBox(content);
     manager->addItems({tr("Automatic detection"), tr("systemd (manual)"),
                        tr("SysVinit (manual)"), tr("OpenRC (manual)")});
     manager->setAccessibleName(tr("Service manager"));
     auto *managerLayout = new QFormLayout;
     managerLayout->addRow(tr("Service &manager:"), manager);
-    layout->addLayout(managerLayout);
+    overviewLayout->addLayout(managerLayout);
     const auto detectedBackend = detectServiceBackend();
     switch (detectedBackend.init) {
     case InitSystem::Systemd: manager->setItemText(0, tr("Automatic: systemd")); break;
-    case InitSystem::SysVinit: manager->setItemText(0, tr("Automatic: SysVinit")); break;
+    case InitSystem::SysVinit:
+        manager->setItemText(0, detectedBackend.inferred
+            ? tr("Automatic: SysVinit (inferred)") : tr("Automatic: SysVinit"));
+        break;
     case InitSystem::OpenRC: manager->setItemText(0, tr("Automatic: OpenRC")); break;
     case InitSystem::Unknown: manager->setItemText(0, tr("Automatic: unavailable")); break;
     }
+    if (detectedBackend.inferred) {
+        auto *notice = new QLabel(tr("SysVinit is inferred from system files because the running init "
+                                     "executable could not be verified. Confirm it is active before "
+                                     "making service changes."), content);
+        notice->setWordWrap(true);
+        overviewLayout->addWidget(notice);
+    }
     auto *adguard = new ServiceCard(tr("AdGuard Home"), ServiceId::AdGuardHome, detectedBackend, content);
     auto *dnscrypt = new ServiceCard(tr("dnscrypt-proxy"), ServiceId::DnscryptProxy, detectedBackend, content);
-    layout->addWidget(adguard);
-    layout->addWidget(dnscrypt);
-    layout->addWidget(new PortCheckCard(content));
+    adguardLayout->addWidget(adguard);
+    dnscryptLayout->addWidget(dnscrypt);
+    overviewLayout->addWidget(new PortCheckCard(content));
     auto *adguardArchive = new ArchiveCard(tr("AdGuard Home local archive"), ServiceId::AdGuardHome, content);
     auto *dnscryptArchive = new ArchiveCard(tr("dnscrypt-proxy local archive"), ServiceId::DnscryptProxy, content);
     adguardArchive->setBackend(detectedBackend);
@@ -116,36 +158,31 @@ MainWindow::MainWindow(QWidget *parent)
         previous = index;
     });
 
-    auto *archiveIntro = new QLabel(tr("Offline archive inspection and local installation: signature support "
-                                       "is limited. Review the planned system changes before proceeding."),
-                                    content);
-    archiveIntro->setWordWrap(true);
-    layout->addWidget(archiveIntro);
-    layout->addWidget(adguardArchive);
-    layout->addWidget(dnscryptArchive);
-    layout->addWidget(new ConfigCheckCard(content));
-    layout->addWidget(new IntegrationCard(content));
+    adguardLayout->addWidget(adguardArchive);
+    dnscryptLayout->addWidget(dnscryptArchive);
+    dnscryptLayout->addWidget(new ConfigCheckCard(content));
+    integrationLayout->addWidget(new IntegrationCard(content));
     auto *editDraft = new QPushButton(tr("Edit dnscrypt-proxy configuration draft…"), content);
     connect(editDraft, &QPushButton::clicked, this, [this] {
         ConfigDraftDialog dialog(this);
         dialog.exec();
     });
-    layout->addWidget(editDraft);
+    dnscryptLayout->addWidget(editDraft);
 
     auto *adguardVersion = new VersionCard(tr("AdGuard Home local version"), ServiceId::AdGuardHome, content);
     auto *adguardRelease = new ReleaseCard(tr("AdGuard Home releases"),
         QUrl(QStringLiteral("https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest")),
         QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"), content);
     connect(adguardVersion, &VersionCard::versionChanged, adguardRelease, &ReleaseCard::setLocalVersion);
-    layout->addWidget(adguardVersion);
-    layout->addWidget(adguardRelease);
+    adguardLayout->addWidget(adguardVersion);
+    adguardLayout->addWidget(adguardRelease);
     auto *dnscryptVersion = new VersionCard(tr("dnscrypt-proxy local version"), ServiceId::DnscryptProxy, content);
     auto *dnscryptRelease = new ReleaseCard(tr("dnscrypt-proxy releases"),
         QUrl(QStringLiteral("https://api.github.com/repos/DNSCrypt/dnscrypt-proxy/releases/latest")),
         QStringLiteral("https://github.com/DNSCrypt/dnscrypt-proxy/releases"), content);
     connect(dnscryptVersion, &VersionCard::versionChanged, dnscryptRelease, &ReleaseCard::setLocalVersion);
-    layout->addWidget(dnscryptVersion);
-    layout->addWidget(dnscryptRelease);
+    dnscryptLayout->addWidget(dnscryptVersion);
+    dnscryptLayout->addWidget(dnscryptRelease);
     connect(manager, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [manager, adguardRelease, dnscryptRelease, detectedBackend](int index) {
         if (manager->currentIndex() != index)
@@ -180,32 +217,33 @@ MainWindow::MainWindow(QWidget *parent)
     m_connectionStatus->setAccessibleName(tr("Connection status"));
     m_connectionStatus->setWordWrap(true);
     webLayout->addRow(m_connectionStatus);
-    auto *help = new QLabel(tr("The initial setup usually uses port 3000. After setup, "
-                               "use the address and port configured in AdGuard Home. "
-                               "The interface may be unavailable while the service is stopped."), webGroup);
-    help->setWordWrap(true);
-    webLayout->addRow(help);
-    layout->addWidget(webGroup);
+    webLayout->addRow(adviceButton(tr("AdGuard Home interface"),
+        tr("The initial setup usually uses port 3000. After setup, use the address and port "
+           "configured in AdGuard Home. The interface may be unavailable while the service is stopped."),
+        webGroup));
+    adguardLayout->addWidget(webGroup);
 
-    auto *appearance = new QComboBox(content);
-    appearance->addItems({tr("System"), tr("Light"), tr("Dark")});
-    appearance->setAccessibleName(tr("Appearance"));
-    auto *appearanceLayout = new QFormLayout;
-    appearanceLayout->addRow(tr("A&ppearance:"), appearance);
-    layout->addLayout(appearanceLayout);
-    layout->addStretch();
-    auto *scroll = new QScrollArea(this);
-    scroll->setWidgetResizable(true);
-    scroll->setWidget(content);
-    setCentralWidget(scroll);
+    for (auto *pageLayout : {overviewLayout, adguardLayout, dnscryptLayout, integrationLayout})
+        pageLayout->addStretch();
+    setCentralWidget(content);
 
     int savedAppearance = settings.value(QStringLiteral("appearance"), 0).toInt();
     if (savedAppearance < 0 || savedAppearance > 2)
         savedAppearance = 0;
-    appearance->setCurrentIndex(savedAppearance);
+    auto *appearance = menuBar()->addMenu(tr("&Appearance"));
+    auto *appearanceActions = new QActionGroup(this);
+    appearanceActions->setExclusive(true);
+    const QStringList appearanceNames{tr("System"), tr("Light"), tr("Dark")};
+    for (int i = 0; i < appearanceNames.size(); ++i) {
+        auto *action = appearance->addAction(appearanceNames.at(i));
+        action->setCheckable(true);
+        action->setChecked(i == savedAppearance);
+        action->setData(i);
+        appearanceActions->addAction(action);
+    }
     applyAppearance(savedAppearance);
-    connect(appearance, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            [this](int index) {
+    connect(appearanceActions, &QActionGroup::triggered, this, [this](QAction *action) {
+        const int index = action->data().toInt();
         QSettings().setValue(QStringLiteral("appearance"), index);
         applyAppearance(index);
     });

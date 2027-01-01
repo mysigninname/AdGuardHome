@@ -19,10 +19,12 @@ struct ServiceBackend {
     QString initScriptDirectory = QStringLiteral("/etc/init.d");
     QString authorizationProgram = QStringLiteral("/usr/bin/pkexec");
     QString privilegedHelper = QStringLiteral("/usr/libexec/dns-control-helper");
+    bool inferred = false;
 };
 
 InitSystem identifyInit(bool systemdRuntime, bool openrcRuntime, const QString &pid1Executable,
                         bool sysvSignature);
+bool hasSysvInitSignature(const QString &path);
 ServiceBackend detectServiceBackend();
 ServiceBackend backendForInitSystem(InitSystem init);
 QString serviceName(ServiceId service);

@@ -21,6 +21,8 @@
 #include <QLabel>
 #include <QLibraryInfo>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -32,7 +34,9 @@
 #include <QSettings>
 #include <QScopeGuard>
 #include <QSpinBox>
+#include <QTabWidget>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -59,6 +63,7 @@ private slots:
     void adguardSignedArchive();
     void portChecks();
     void releaseChecks();
+    void releaseDownloadConfirmation();
     void localVersionChecks();
     void configurationPathKeyboardFocus();
     void configurationDraftSave();
@@ -143,15 +148,17 @@ void UiTest::preview()
     }
     QVERIFY(address);
     QCOMPARE(address->text(), QStringLiteral("http://127.0.0.1:3000"));
-    QComboBox *appearance = nullptr;
-    for (auto *combo : window.findChildren<QComboBox *>()) {
-        if (combo->accessibleName() == QStringLiteral("Appearance"))
-            appearance = combo;
-    }
+    auto *tabs = window.findChild<QTabWidget *>();
+    QVERIFY(tabs);
+    QCOMPARE(tabs->count(), 4);
+    for (int i = 0; i < tabs->count(); ++i)
+        QVERIFY(tabs->isTabEnabled(i));
+    auto *appearance = window.menuBar()->actions().first()->menu();
     QVERIFY(appearance);
-    appearance->setCurrentIndex(2);
+    QCOMPARE(appearance->actions().size(), 3);
+    appearance->actions().at(2)->trigger();
     QCOMPARE(QSettings().value(QStringLiteral("appearance")).toInt(), 2);
-    appearance->setCurrentIndex(0);
+    appearance->actions().at(0)->trigger();
 }
 
 void UiTest::openRcStatus()
@@ -255,16 +262,21 @@ void UiTest::serviceConfirmation()
     helper.close();
     QVERIFY(helper.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     backend.privilegedHelper = helperPath;
+    backend.inferred = true;
     ServiceCard card(QStringLiteral("AdGuard Home"), ServiceId::AdGuardHome, backend);
     auto *start = card.findChildren<QPushButton *>().first();
     QTRY_VERIFY_WITH_TIMEOUT(start->isEnabled(), 7000);
-    QTimer::singleShot(0, [] {
+    bool inferredWarning = false;
+    QTimer::singleShot(0, [&inferredWarning] {
         for (auto *widget : QApplication::topLevelWidgets()) {
-            if (auto *box = qobject_cast<QMessageBox *>(widget))
+            if (auto *box = qobject_cast<QMessageBox *>(widget)) {
+                inferredWarning = box->text().contains(QStringLiteral("SysVinit was inferred"));
                 box->button(QMessageBox::No)->click();
+            }
         }
     });
     start->click();
+    QVERIFY(inferredWarning);
     QVERIFY(!QFileInfo::exists(resultPath));
 
     QTimer::singleShot(0, [] {
@@ -577,6 +589,52 @@ void UiTest::releaseChecks()
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("too large")), 7000);
     QVERIFY(button->isEnabled());
+}
+
+void UiTest::releaseDownloadConfirmation()
+{
+    if (QSysInfo::buildCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("Fixture describes an x86-64 release.");
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    int requests = 0;
+    QByteArray payload =
+        R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"AdGuardHome_linux_amd64.tar.gz","browser_download_url":"https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.2.3/AdGuardHome_linux_amd64.tar.gz"}]})";
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            socket->readAll();
+            ++requests;
+            socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(payload.size())
+                          + "\r\nConnection: close\r\n\r\n" + payload);
+            socket->disconnectFromHost();
+        });
+    });
+    ReleaseCard card(QStringLiteral("AdGuard Home releases"),
+                     QUrl(QStringLiteral("http://127.0.0.1:%1/latest").arg(server.serverPort())),
+                     QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"));
+    bool linkFound = false;
+    for (const auto *label : card.findChildren<QLabel *>())
+        linkFound |= label->openExternalLinks()
+            && label->text().contains(QStringLiteral("https://github.com/AdguardTeam/AdGuardHome/releases"));
+    QVERIFY(linkFound);
+    auto *check = card.findChildren<QPushButton *>().at(0);
+    auto *download = card.findChildren<QPushButton *>().at(1);
+    check->click();
+    QTRY_VERIFY_WITH_TIMEOUT(download->isEnabled(), 7000);
+    QCOMPARE(requests, 1);
+    QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+            dialog->done(QMessageBox::No);
+    });
+    download->click();
+    QCOMPARE(requests, 1);
+    QVERIFY(download->isEnabled());
+    payload = R"({"draft":true})";
+    check->click();
+    QTRY_COMPARE_WITH_TIMEOUT(requests, 2, 7000);
+    QTRY_VERIFY_WITH_TIMEOUT(check->isEnabled(), 7000);
+    QVERIFY(!download->isEnabled());
 }
 
 void UiTest::localVersionChecks()

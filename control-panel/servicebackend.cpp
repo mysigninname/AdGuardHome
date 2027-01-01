@@ -23,6 +23,13 @@ InitSystem identifyInit(bool systemdRuntime, bool openrcRuntime, const QString &
     return InitSystem::Unknown;
 }
 
+bool hasSysvInitSignature(const QString &path)
+{
+    QFile binary(path);
+    return binary.open(QIODevice::ReadOnly)
+        && binary.read(16 * 1024 * 1024).contains("INIT_VERSION=sysvinit-");
+}
+
 ServiceBackend detectServiceBackend()
 {
     const bool systemdRuntime = QDir(QStringLiteral("/run/systemd/system")).exists();
@@ -32,14 +39,24 @@ ServiceBackend detectServiceBackend()
     if (comm.open(QIODevice::ReadOnly))
         pid1Name = QString::fromLocal8Bit(comm.read(256)).trimmed();
     bool sysvSignature = false;
+    bool inferred = false;
     if (!systemdRuntime && !openrcRuntime
         && (pid1Name == QLatin1String("init") || pid1Name == QLatin1String("sysvinit")
             || pid1Name == QLatin1String("sysvinit-init"))) {
-        QFile pid1(QStringLiteral("/proc/1/exe"));
-        if (pid1.open(QIODevice::ReadOnly))
-            sysvSignature = pid1.read(16 * 1024 * 1024).contains("INIT_VERSION=sysvinit-");
+        sysvSignature = hasSysvInitSignature(QStringLiteral("/proc/1/exe"));
+        if (!sysvSignature) {
+            const QFileInfo init(QStringLiteral("/sbin/init"));
+            if (init.isExecutable() && QFileInfo::exists(QStringLiteral("/etc/inittab"))
+                && hasSysvInitSignature(init.canonicalFilePath())) {
+                sysvSignature = true;
+                inferred = true;
+            }
+        }
     }
-    return backendForInitSystem(identifyInit(systemdRuntime, openrcRuntime, pid1Name, sysvSignature));
+    ServiceBackend backend = backendForInitSystem(
+        identifyInit(systemdRuntime, openrcRuntime, pid1Name, sysvSignature));
+    backend.inferred = inferred && backend.init == InitSystem::SysVinit;
+    return backend;
 }
 
 ServiceBackend backendForInitSystem(InitSystem init)
