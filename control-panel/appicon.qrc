@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/dns-control-panel">
         <file alias="icon.png">packaging/dns-control-panel.png</file>
+        <file alias="tray-monochrome.png">packaging/dns-control-panel-tray-monochrome.png</file>
     </qresource>
 </RCC>

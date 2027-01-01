@@ -11,6 +11,8 @@
 
 #include <QApplication>
 #include <QActionGroup>
+#include <QCloseEvent>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFormLayout>
@@ -19,6 +21,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMenuBar>
+#include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -28,6 +31,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QSystemTrayIcon>
 #include <QTimer>
 #include <QTabWidget>
 #include <QUrl>
@@ -230,6 +234,13 @@ MainWindow::MainWindow(QWidget *parent)
         m_connectionStatus->setText(tr("Connection not checked for this address."));
     });
     webLayout->addRow(tr("&Address:"), m_address);
+    auto *urlLink = new QLabel(webGroup);
+    urlLink->setObjectName(QStringLiteral("adguardUrlLink"));
+    urlLink->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+    urlLink->setContextMenuPolicy(Qt::CustomContextMenu);
+    urlLink->setWordWrap(true);
+    connect(urlLink, &QLabel::linkActivated, this, [this] { openAdGuard(); });
+    webLayout->addRow(tr("Server URL:"), urlLink);
     auto *open = new QPushButton(tr("Open web interface"), webGroup);
     connect(open, &QPushButton::clicked, this, &MainWindow::openAdGuard);
     webLayout->addRow(open);
@@ -268,6 +279,157 @@ MainWindow::MainWindow(QWidget *parent)
         QSettings().setValue(QStringLiteral("appearance"), index);
         applyAppearance(index);
     });
+
+    auto *settingsMenu = menuBar()->addMenu(tr("&Settings"));
+    m_closeToTray = settingsMenu->addAction(tr("Close to system tray"));
+    m_closeToTray->setObjectName(QStringLiteral("closeToTray"));
+    m_closeToTray->setCheckable(true);
+    m_closeToTray->setChecked(settings.value(QStringLiteral("closeToTray"), false).toBool());
+    m_closeToTray->setToolTip(tr("Keep the control panel running when the window is closed, "
+                                "if a system tray is available."));
+    m_tray = new QSystemTrayIcon(windowIcon(), this);
+    m_tray->setToolTip(tr("DNS Control Panel"));
+    auto *trayIcons = settingsMenu->addMenu(tr("System tray icon"));
+    auto *trayIconActions = new QActionGroup(this);
+    trayIconActions->setExclusive(true);
+    auto *originalIcon = trayIcons->addAction(tr("Original"));
+    originalIcon->setObjectName(QStringLiteral("trayIconOriginal"));
+    originalIcon->setCheckable(true);
+    auto *monochromeIcon = trayIcons->addAction(tr("White (transparent background)"));
+    monochromeIcon->setObjectName(QStringLiteral("trayIconMonochrome"));
+    monochromeIcon->setCheckable(true);
+    trayIconActions->addAction(originalIcon);
+    trayIconActions->addAction(monochromeIcon);
+    const bool monochrome = settings.value(QStringLiteral("trayIcon")).toString()
+                            == QLatin1String("monochrome");
+    originalIcon->setChecked(!monochrome);
+    monochromeIcon->setChecked(monochrome);
+    const QIcon monochromeTrayIcon(QStringLiteral(":/dns-control-panel/tray-monochrome.png"));
+    m_tray->setIcon(monochrome ? monochromeTrayIcon : windowIcon());
+    connect(trayIconActions, &QActionGroup::triggered, this,
+            [this, monochromeIcon, monochromeTrayIcon](QAction *action) {
+        const bool useMonochrome = action == monochromeIcon;
+        m_tray->setIcon(useMonochrome ? monochromeTrayIcon : windowIcon());
+        QSettings().setValue(QStringLiteral("trayIcon"),
+                             useMonochrome ? QStringLiteral("monochrome") : QStringLiteral("original"));
+    });
+    auto *trayMenu = new QMenu(this);
+    trayMenu->setObjectName(QStringLiteral("trayMenu"));
+    auto *showAction = trayMenu->addAction(tr("Show DNS Control Panel"));
+    showAction->setObjectName(QStringLiteral("trayShow"));
+    connect(showAction, &QAction::triggered, this, &MainWindow::showFromTray);
+    auto *webAction = trayMenu->addAction(QString());
+    webAction->setObjectName(QStringLiteral("trayOpenUrl"));
+    connect(webAction, &QAction::triggered, this, &MainWindow::openAdGuard);
+    auto *copyWebAction = new QAction(tr("Copy AdGuard Home URL"), this);
+    copyWebAction->setObjectName(QStringLiteral("copyAdGuardUrl"));
+    trayMenu->addAction(copyWebAction);
+    connect(copyWebAction, &QAction::triggered, this, [this] {
+        const QUrl url = adGuardAddress();
+        if (!url.isEmpty())
+            QApplication::clipboard()->setText(url.toString());
+    });
+    connect(urlLink, &QLabel::customContextMenuRequested, this,
+            [urlLink, copyWebAction](const QPoint &position) {
+        QMenu menu(urlLink);
+        menu.addAction(copyWebAction);
+        menu.exec(urlLink->mapToGlobal(position));
+    });
+    const auto updateUrl = [this, urlLink, webAction, copyWebAction] {
+        const QUrl url = adGuardAddress();
+        const bool valid = !url.isEmpty();
+        const QString address = url.toString();
+        urlLink->setText(valid
+            ? QStringLiteral("<a href=\"#\">%1</a>").arg(address.toHtmlEscaped())
+            : tr("Enter a valid HTTP or HTTPS address above."));
+        const QString menuAddress = QString(address).replace(QLatin1Char('&'), QStringLiteral("&&"));
+        webAction->setText(valid ? tr("Open AdGuard Home: %1").arg(menuAddress)
+                                 : tr("Open AdGuard Home (invalid address)"));
+        webAction->setEnabled(valid);
+        copyWebAction->setEnabled(valid);
+    };
+    connect(m_address, &QLineEdit::textChanged, this, updateUrl);
+    updateUrl();
+    trayMenu->addSeparator();
+    auto *quitAction = trayMenu->addAction(tr("Quit DNS Control Panel"));
+    quitAction->setObjectName(QStringLiteral("trayQuit"));
+    connect(quitAction, &QAction::triggered, this, [this] {
+        m_quitting = true;
+        if (close())
+            QApplication::quit();
+        else
+            m_quitting = false;
+    });
+    m_tray->setContextMenu(trayMenu);
+    connect(m_tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason reason) {
+        if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+            showFromTray();
+    });
+    connect(m_closeToTray, &QAction::toggled, this, [this](bool enabled) {
+        QSettings().setValue(QStringLiteral("closeToTray"), enabled);
+        m_tray->setVisible(enabled);
+    });
+    m_tray->setVisible(m_closeToTray->isChecked());
+    auto *trayMonitor = new QTimer(this);
+    trayMonitor->setInterval(5000);
+    connect(trayMonitor, &QTimer::timeout, this, [this] {
+        if (m_hiddenToTray && !m_quitting && !QSystemTrayIcon::isSystemTrayAvailable()) {
+            showFromTray();
+            QMessageBox::warning(this, tr("System tray unavailable"),
+                                 tr("The system tray is no longer available, so the control panel "
+                                    "has been reopened."));
+        }
+    });
+    trayMonitor->start();
+
+    auto *help = menuBar()->addMenu(tr("&Help"));
+    auto *guide = help->addAction(tr("Help"));
+    guide->setObjectName(QStringLiteral("helpAction"));
+    connect(guide, &QAction::triggered, this, [this] {
+        QMessageBox::information(this, tr("DNS Control Panel help"),
+            tr("Use Start here to choose your service manager and check DNS ports. "
+               "The AdGuard Home and dnscrypt-proxy tabs install and manage each service "
+               "independently. Integration is optional.\n\n"
+               "Installation and service changes require authorization. This experimental "
+               "preview is for disposable test systems; back up your system before making changes.\n\n"
+               "Right-click the AdGuard Home server URL to copy it. "
+               "Settings can keep the panel in the system tray when closed. "
+               "Use the tray menu to reopen or quit it. Quitting the panel does not stop the services."));
+    });
+    auto *about = help->addAction(tr("About DNS Control Panel"));
+    about->setObjectName(QStringLiteral("aboutAction"));
+    connect(about, &QAction::triggered, this, [this] {
+        QMessageBox::about(this, tr("About DNS Control Panel"),
+            tr("DNS Control Panel %1\n\n"
+               "An experimental desktop interface for managing AdGuard Home and dnscrypt-proxy "
+               "as separate system services.\n\n"
+               "The panel does not run the DNS services itself.")
+                .arg(QStringLiteral(DNS_CONTROL_PANEL_VERSION)));
+    });
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    if (!m_quitting && m_closeToTray->isChecked()) {
+        if (QSystemTrayIcon::isSystemTrayAvailable()) {
+            m_hiddenToTray = true;
+            hide();
+            event->ignore();
+            return;
+        }
+        QMessageBox::warning(this, tr("System tray unavailable"),
+                             tr("No system tray is available. The control panel will close instead. "
+                                "The DNS services will continue running."));
+    }
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::showFromTray()
+{
+    m_hiddenToTray = false;
+    showNormal();
+    raise();
+    activateWindow();
 }
 
 void MainWindow::applyAppearance(int index)

@@ -34,7 +34,18 @@ The Start here tab contains service-manager selection and DNS port checks.
 AdGuard Home and dnscrypt-proxy each have their own management, archive, and
 release controls; the Integration tab is optional. All tabs remain accessible
 in any order. Tips and guidance buttons open additional explanations. Appearance
-settings are in the top menu.
+settings are in the top menu. **Help** provides offline guidance and an About
+dialog. Under **Settings**, enable **Close to system tray** to keep the panel
+running when its window is closed. Use the tray icon's menu to show the panel,
+open the AdGuard Home web interface, or quit. If no system tray is available,
+the panel warns and closes instead. Tray support depends on the desktop
+environment, including its Wayland tray integration. Quitting the panel does
+not stop either service. The AdGuard Home tab shows a clickable web interface
+URL; right-click it to copy it. The tray menu also displays and can copy that
+configured URL. Invalid addresses cannot be opened or copied. **Settings >
+System tray icon** selects either the original icon or a white icon with a
+transparent background; the setting does not change the window icon. The
+white icon is intended for darker tray backgrounds.
 
 On the AdGuard Home tab, **Install AdGuard Home** separates offline installation
 from a local archive and online installation from an official release. Choose

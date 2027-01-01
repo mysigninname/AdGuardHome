@@ -13,7 +13,9 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -36,6 +38,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSettings>
+#include <QSystemTrayIcon>
 #include <QScrollArea>
 #include <QScopeGuard>
 #include <QSpinBox>
@@ -54,6 +57,15 @@
 
 #include <memory>
 #include <cstring>
+
+class UrlCapture : public QObject
+{
+    Q_OBJECT
+public:
+    QUrl url;
+public slots:
+    void capture(const QUrl &value) { url = value; }
+};
 
 class FixtureReply : public QNetworkReply
 {
@@ -167,6 +179,8 @@ class UiTest : public QObject
 
 private slots:
     void preview();
+    void menusAndTray();
+    void trayLifecycle();
     void bundledPluginIsolation();
     void appRunExtraction();
     void openRcStatus();
@@ -357,6 +371,178 @@ void UiTest::preview()
     QCOMPARE(firstPage->widget()->palette().color(QPalette::Window), QColor("#f6f8fa"));
     appearance->actions().at(0)->trigger();
     QCOMPARE(QApplication::style()->objectName(), systemStyle);
+}
+
+void UiTest::menusAndTray()
+{
+    QTemporaryDir settingsDir;
+    QVERIFY(settingsDir.isValid());
+    QCoreApplication::setOrganizationName(QStringLiteral("ControlPanelTest"));
+    QCoreApplication::setApplicationName(QStringLiteral("ControlPanelTest"));
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const bool quitOnClose = QApplication::quitOnLastWindowClosed();
+    QApplication::setQuitOnLastWindowClosed(false);
+
+    MainWindow window;
+    window.show();
+    auto *setting = window.findChild<QAction *>(QStringLiteral("closeToTray"));
+    auto *help = window.findChild<QAction *>(QStringLiteral("helpAction"));
+    auto *about = window.findChild<QAction *>(QStringLiteral("aboutAction"));
+    auto *show = window.findChild<QAction *>(QStringLiteral("trayShow"));
+    auto *quit = window.findChild<QAction *>(QStringLiteral("trayQuit"));
+    auto *copy = window.findChild<QAction *>(QStringLiteral("copyAdGuardUrl"));
+    auto *trayOpen = window.findChild<QAction *>(QStringLiteral("trayOpenUrl"));
+    auto *original = window.findChild<QAction *>(QStringLiteral("trayIconOriginal"));
+    auto *monochrome = window.findChild<QAction *>(QStringLiteral("trayIconMonochrome"));
+    auto *tray = window.findChild<QSystemTrayIcon *>();
+    auto *link = window.findChild<QLabel *>(QStringLiteral("adguardUrlLink"));
+    QLineEdit *address = nullptr;
+    for (auto *edit : window.findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("AdGuard Home interface address"))
+            address = edit;
+    }
+    QVERIFY(setting && help && about && show && quit && copy && trayOpen && link && address
+            && original && monochrome && tray);
+    QVERIFY(!setting->isChecked());
+    QVERIFY(original->isChecked());
+    const QImage originalImage = window.windowIcon().pixmap(64, 64).toImage();
+    const QImage monochromeImage = QIcon(QStringLiteral(":/dns-control-panel/tray-monochrome.png"))
+                                       .pixmap(64, 64).toImage();
+    QVERIFY(!monochromeImage.isNull());
+    QVERIFY(monochromeImage != originalImage);
+    const QImage asset(QStringLiteral(":/dns-control-panel/tray-monochrome.png"));
+    QCOMPARE(asset.pixelColor(5, 5).alpha(), 0);
+    QCOMPARE(asset.pixelColor(128, 40), QColor(Qt::white));
+    monochrome->trigger();
+    QVERIFY(monochrome->isChecked());
+    QCOMPARE(QSettings().value(QStringLiteral("trayIcon")).toString(), QStringLiteral("monochrome"));
+    QCOMPARE(tray->icon().pixmap(64, 64).toImage(), monochromeImage);
+    QCOMPARE(window.windowIcon().pixmap(64, 64).toImage(), originalImage);
+
+    const QString url = QStringLiteral("http://127.0.0.1:8080/");
+    address->setText(url);
+    QVERIFY(link->text().contains(url));
+    QVERIFY(trayOpen->text().contains(url));
+    QApplication::clipboard()->clear();
+    copy->trigger();
+    QCOMPARE(QApplication::clipboard()->text(), url);
+    QApplication::clipboard()->clear();
+    bool contextMenuShown = false;
+    QTimer::singleShot(0, [&contextMenuShown] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (menu && !menu->actions().isEmpty()) {
+            contextMenuShown = true;
+            menu->actions().first()->trigger();
+            menu->close();
+        }
+    });
+    QVERIFY(QMetaObject::invokeMethod(link, "customContextMenuRequested",
+                                      Q_ARG(QPoint, QPoint(0, 0))));
+    QVERIFY(contextMenuShown);
+    QCOMPARE(QApplication::clipboard()->text(), url);
+    UrlCapture capture;
+    QDesktopServices::setUrlHandler(QStringLiteral("http"), &capture, "capture");
+    QVERIFY(QMetaObject::invokeMethod(link, "linkActivated", Q_ARG(QString, QStringLiteral("#"))));
+    QCOMPARE(capture.url, QUrl(url));
+    capture.url.clear();
+    trayOpen->trigger();
+    QCOMPARE(capture.url, QUrl(url));
+    QDesktopServices::unsetUrlHandler(QStringLiteral("http"));
+    address->setText(QStringLiteral("http://user:secret@127.0.0.1/"));
+    QVERIFY(!copy->isEnabled());
+    QVERIFY(!trayOpen->isEnabled());
+    QVERIFY(!link->text().contains(QStringLiteral("secret")));
+    QVERIFY(!trayOpen->text().contains(QStringLiteral("secret")));
+
+    QString helpText;
+    QTimer::singleShot(0, [&helpText] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box) {
+            helpText = box->text();
+            box->accept();
+        }
+    });
+    help->trigger();
+    QVERIFY(helpText.contains(QStringLiteral("disposable test systems")));
+    QString aboutText;
+    QTimer::singleShot(0, [&aboutText] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box) {
+            aboutText = box->text();
+            box->accept();
+        }
+    });
+    about->trigger();
+    QVERIFY(aboutText.contains(QStringLiteral(DNS_CONTROL_PANEL_VERSION)));
+
+    setting->setChecked(true);
+    QCOMPARE(QSettings().value(QStringLiteral("closeToTray")).toBool(), true);
+    MainWindow second;
+    auto *saved = second.findChild<QAction *>(QStringLiteral("closeToTray"));
+    QVERIFY(saved && saved->isChecked());
+    auto *savedIcon = second.findChild<QAction *>(QStringLiteral("trayIconMonochrome"));
+    auto *savedTray = second.findChild<QSystemTrayIcon *>();
+    QVERIFY(savedIcon && savedIcon->isChecked() && savedTray);
+    QCOMPARE(savedTray->icon().pixmap(64, 64).toImage(), monochromeImage);
+    original->trigger();
+    QCOMPARE(tray->icon().pixmap(64, 64).toImage(), originalImage);
+    QCOMPARE(QSettings().value(QStringLiteral("trayIcon")).toString(), QStringLiteral("original"));
+    QString warning;
+    if (qEnvironmentVariableIsSet("DNS_TEST_REQUIRE_TRAY"))
+        QVERIFY(QSystemTrayIcon::isSystemTrayAvailable());
+    QSignalSpy closedSpy(qApp, &QApplication::lastWindowClosed);
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        QTimer::singleShot(0, [&warning] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (box) {
+                warning = box->text();
+                box->accept();
+            }
+        });
+    }
+    window.close();
+    QVERIFY(!window.isVisible());
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        QCOMPARE(closedSpy.size(), 0);
+        show->trigger();
+        QVERIFY(window.isVisible());
+        window.close();
+        QVERIFY(!window.isVisible());
+        quit->trigger();
+        QVERIFY(!window.isVisible());
+    } else {
+        QVERIFY(warning.contains(QStringLiteral("No system tray is available")));
+    }
+    setting->setChecked(false);
+    QApplication::setQuitOnLastWindowClosed(quitOnClose);
+}
+
+void UiTest::trayLifecycle()
+{
+    if (!qEnvironmentVariableIsSet("DNS_TEST_REQUIRE_TRAY"))
+        QSKIP("Requires a system tray.");
+    QVERIFY(QSystemTrayIcon::isSystemTrayAvailable());
+    QTemporaryDir settingsDir;
+    QVERIFY(settingsDir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    MainWindow window;
+    auto *setting = window.findChild<QAction *>(QStringLiteral("closeToTray"));
+    auto *quit = window.findChild<QAction *>(QStringLiteral("trayQuit"));
+    QVERIFY(setting && quit);
+    setting->setChecked(true);
+    window.show();
+    bool stayedRunning = false;
+    QTimer::singleShot(0, &window, [&window] { window.close(); });
+    QTimer::singleShot(100, &window, [&] {
+        stayedRunning = !window.isVisible();
+        quit->trigger();
+    });
+    QTimer::singleShot(5000, &window, [] { QCoreApplication::exit(2); });
+    const int result = QApplication::exec();
+    QVERIFY(stayedRunning);
+    QCOMPARE(result, 0);
 }
 
 void UiTest::openRcStatus()
