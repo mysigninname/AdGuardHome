@@ -67,11 +67,11 @@ authorization, repeat it using **Check again with authorization**; the
 unprivileged button is disabled for that address and port. Changing either
 input resets the check.
 Authorization failures distinguish a dismissed prompt, execution failure,
-timeout, and invalid helper output. If `pkexec /usr/bin/id` succeeds in a
-terminal but the AppImage helper cannot execute, try launching the AppImage
-with `APPIMAGE_EXTRACT_AND_RUN=1` and repeat the check. Some mounted AppImages
-are inaccessible across the authorization boundary. This is a diagnostic
-workaround, not a confirmed fix for every system; never run the GUI as root.
+timeout, and invalid helper output. The AppImage automatically restarts using
+extract-and-run because mounted AppImages may be inaccessible across the
+authorization boundary. Extraction requires free temporary disk space and a
+temporary filesystem that permits execution. This may not resolve every
+authorization failure; never run the GUI as root.
 
 Checks are specific to one address family and run in the control panel's
 network namespace. IPv6 checks use IPv6-only sockets; also check IPv4 if the

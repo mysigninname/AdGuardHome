@@ -31,7 +31,14 @@ and refuses a crypto library that differs from Sharun's bundled copy. Set
 `OPENSSL_RUNTIME_DIR` if the compiler's default library directory is not the
 one used for the build. Certificate validation still uses the host trust store.
 
-At runtime, `AppRun` preserves normal-user operation and confines Qt plugin
+At runtime, `AppRun` automatically restarts a mounted AppImage in
+extract-and-run mode to help the authorization service access its helper.
+This needs temporary disk space and a temporary filesystem that permits
+execution. The initial AppImage mount still needs FUSE; on systems without it,
+launch with `APPIMAGE_EXTRACT_AND_RUN=1`. Extract-and-run does not guarantee
+authorization will work on every system.
+
+`AppRun` preserves normal-user operation and confines Qt plugin
 searches to the bundled plugins, rather than loading potentially incompatible
 host plugins. Qt selects its platform according to the session; an X11/XWayland
 session can use the bundled X11 plugin. It does not force root execution. The

@@ -204,8 +204,8 @@ void PortCheckCard::checkAuthorized()
             if (!appDir.isEmpty() && (diagnostic.contains("Permission denied")
                                       || diagnostic.contains("No such file")
                                       || diagnostic.contains("Error executing"))) {
-                reason += tr(" The AppImage helper may be inaccessible through its mounted filesystem. "
-                             "Try launching this AppImage with APPIMAGE_EXTRACT_AND_RUN=1, then retry. "
+                reason += tr(" The AppImage helper or its runtime may be inaccessible. "
+                             "Check that the temporary filesystem permits execution and has free space. "
                              "Do not run the GUI as root.");
             }
             if (started && process->exitStatus() == QProcess::NormalExit)

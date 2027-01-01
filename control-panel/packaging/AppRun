@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+# Mounted AppImage files may not be accessible to pkexec after authorization.
+if [ -n "${APPIMAGE:-}" ] && [ -z "${APPIMAGE_EXTRACT_AND_RUN:-}" ]; then
+    export APPIMAGE_EXTRACT_AND_RUN=1
+    exec "$APPIMAGE" "$@"
+fi
+
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 export APPDIR="$HERE"
 export SHARUN_DIR="${SHARUN_DIR:-$HERE/usr}"

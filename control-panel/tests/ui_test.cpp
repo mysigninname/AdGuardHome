@@ -58,6 +58,7 @@ class UiTest : public QObject
 private slots:
     void preview();
     void bundledPluginIsolation();
+    void appRunExtraction();
     void openRcStatus();
     void sysvStatus();
     void serviceConfirmation();
@@ -81,6 +82,50 @@ private slots:
     void integrationRestore();
     void isolatedConfigCheck();
 };
+
+void UiTest::appRunExtraction()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString appRun = directory.filePath(QStringLiteral("AppRun"));
+    QVERIFY(QFile::copy(QFINDTESTDATA("../packaging/AppRun"), appRun));
+    QVERIFY(QFile::setPermissions(appRun, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QVERIFY(QDir().mkpath(directory.filePath(QStringLiteral("bin"))));
+    const auto writeExecutable = [](const QString &path, const QByteArray &contents) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size()
+            && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    };
+    const QString image = directory.filePath(QStringLiteral("preview.AppImage"));
+    QVERIFY(writeExecutable(image, "#!/bin/sh\nprintf 'extract=%s\\n' \"$APPIMAGE_EXTRACT_AND_RUN\"\nprintf 'arg=%s\\n' \"$@\"\n"));
+    QVERIFY(writeExecutable(directory.filePath(QStringLiteral("bin/dns-control-panel")),
+                            "#!/bin/sh\nprintf 'gui=%s\\n' \"$APPDIR\"\nprintf 'arg=%s\\n' \"$@\"\n"));
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("APPIMAGE"), image);
+    environment.remove(QStringLiteral("APPIMAGE_EXTRACT_AND_RUN"));
+    QProcess process;
+    process.setProcessEnvironment(environment);
+    process.start(appRun, {QStringLiteral("argument with spaces")});
+    QVERIFY(process.waitForFinished());
+    QCOMPARE(process.exitCode(), 0);
+    QCOMPARE(process.readAllStandardOutput(), QByteArray("extract=1\narg=argument with spaces\n"));
+
+    environment.insert(QStringLiteral("APPIMAGE_EXTRACT_AND_RUN"), QStringLiteral("1"));
+    process.setProcessEnvironment(environment);
+    process.start(appRun, {QStringLiteral("argument with spaces")});
+    QVERIFY(process.waitForFinished());
+    QCOMPARE(process.exitCode(), 0);
+    QCOMPARE(process.readAllStandardOutput(),
+             ("gui=" + directory.path() + "\narg=argument with spaces\n").toUtf8());
+
+    environment.remove(QStringLiteral("APPIMAGE"));
+    environment.remove(QStringLiteral("APPIMAGE_EXTRACT_AND_RUN"));
+    process.setProcessEnvironment(environment);
+    process.start(appRun, {});
+    QVERIFY(process.waitForFinished());
+    QCOMPARE(process.exitCode(), 0);
+    QCOMPARE(process.readAllStandardOutput(), ("gui=" + directory.path() + "\narg=\n").toUtf8());
+}
 
 void UiTest::bundledPluginIsolation()
 {
