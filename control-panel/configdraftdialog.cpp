@@ -2,13 +2,22 @@
 #include "configdraftio.h"
 
 #include <QCloseEvent>
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDir>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
+#include <QTemporaryFile>
+#include <QTimer>
 #include <QSplitter>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -22,13 +31,16 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
       m_status(new QLabel(tr("No file loaded."), this)),
       m_referenceStatus(new QLabel(tr("No reference sample loaded."), this)),
       m_searchStatus(new QLabel(this)),
-      m_save(new QPushButton(tr("Save new copy…"), this))
+      m_save(new QPushButton(tr("Save new copy…"), this)),
+      m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this))
 {
     setWindowTitle(tr("dnscrypt-proxy configuration draft"));
     resize(760, 600);
     auto *layout = new QVBoxLayout(this);
     auto *help = new QLabel(tr("Open a configuration or the official sample for the installed version. "
                                "Edit a local draft; saving creates a new file and does not apply or validate it. "
+                               "To prepare an initial system configuration, open the official sample extracted "
+                               "from the release archive, review it and choose Prepare initial system configuration. "
                                "You can open a matching sample as a read-only reference, but its version "
                                "and origin are not checked. Both panes may show sensitive values. "
                                "Line endings and Unicode paragraph separators are saved as LF."), this);
@@ -39,6 +51,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(open);
     buttons->addWidget(m_save);
+    buttons->addWidget(m_prepare);
     buttons->addWidget(openSample);
     buttons->addStretch();
     layout->addLayout(buttons);
@@ -83,6 +96,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     m_searchStatus->setWordWrap(true);
     layout->addWidget(m_searchStatus);
     m_save->setEnabled(false);
+    m_prepare->setEnabled(false);
     m_status->setAccessibleName(tr("Draft status"));
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
@@ -94,11 +108,64 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     connect(findDraft, &QPushButton::clicked, this, [this] { findIn(m_editor); });
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
     connect(m_save, &QPushButton::clicked, this, &ConfigDraftDialog::saveCopy);
+    connect(m_prepare, &QPushButton::clicked, this, &ConfigDraftDialog::prepareInitialConfig);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_editor->document(), &QTextDocument::modificationChanged, this, [this](bool modified) {
         if (modified)
             m_status->setText(tr("Unsaved changes."));
     });
+}
+
+void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QString &sha256)
+{
+    if (m_loadingSample || !confirmDiscard())
+        return;
+    m_loadingSample = true;
+    m_editor->setEnabled(false);
+    m_save->setEnabled(false);
+    m_prepare->setEnabled(false);
+    m_status->setText(tr("Reading the sample from the selected archive locally…"));
+    auto *process = new QProcess(this);
+    process->setStandardErrorFile(QProcess::nullDevice());
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    connect(process, &QProcess::readyReadStandardOutput, process, [process] {
+        if (process->bytesAvailable() > 8 * 1024 * 1024)
+            process->kill();
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) {
+            m_loadingSample = false;
+            m_status->setText(tr("Could not start the archive inspector. No sample was loaded."));
+            process->deleteLater();
+        }
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process, archivePath](int code, QProcess::ExitStatus status) {
+        m_loadingSample = false;
+        const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
+        if (status != QProcess::NormalExit || code != 0
+            || !result.value(QStringLiteral("ok")).toBool()
+            || !result.value(QStringLiteral("sample")).isString()) {
+            m_status->setText(tr("Could not load the sample: the archive changed, is unreadable, or "
+                                 "has no single valid UTF-8 sample. Inspect or download it again."));
+        } else {
+            m_editor->setPlainText(result.value(QStringLiteral("sample")).toString());
+            m_editor->document()->setModified(false);
+            m_editor->setEnabled(true);
+            m_save->setEnabled(true);
+            m_prepare->setEnabled(true);
+            m_source->setText(tr("Sample from: %1").arg(archivePath));
+            m_status->setText(tr("Release sample loaded. Review and edit before preparing configuration; "
+                                 "nothing has been applied or validated."));
+        }
+        process->deleteLater();
+    });
+    process->start(QDir(QCoreApplication::applicationDirPath())
+                       .filePath(QStringLiteral("dns-archive-inspector")),
+                   {QStringLiteral("dnscrypt-sample"), archivePath, sha256});
+    timeout->start(120000);
 }
 
 void ConfigDraftDialog::openReference()
@@ -172,6 +239,10 @@ void ConfigDraftDialog::reject()
 
 void ConfigDraftDialog::openFile()
 {
+    if (m_loadingSample) {
+        m_status->setText(tr("Wait for the archive sample to finish loading before opening another file."));
+        return;
+    }
     if (!confirmDiscard())
         return;
     const QString path = QFileDialog::getOpenFileName(this, tr("Open configuration or sample"), {},
@@ -189,8 +260,82 @@ void ConfigDraftDialog::openFile()
     m_editor->document()->setModified(false);
     m_editor->setEnabled(true);
     m_save->setEnabled(true);
+    m_prepare->setEnabled(true);
     m_source->setText(tr("Opened: %1").arg(path));
     m_status->setText(tr("File loaded. No changes applied."));
+}
+
+void ConfigDraftDialog::prepareInitialConfig()
+{
+    const QString appDir = qEnvironmentVariable("APPDIR");
+    const QString helper = appDir.isEmpty()
+        ? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dns-control-helper"))
+        : QDir(appDir).filePath(QStringLiteral("bin/dns-control-helper"));
+    if (!QFileInfo(QStringLiteral("/usr/bin/pkexec")).isExecutable()
+        || !QFileInfo(helper).isExecutable()) {
+        m_status->setText(tr("The authorization tool or service helper is unavailable. No configuration was written."));
+        return;
+    }
+    QString contents = m_editor->document()->toRawText();
+    contents.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QByteArray bytes = contents.toUtf8();
+    if (bytes.isEmpty() || bytes.size() > ConfigDraftIO::maxBytes) {
+        m_status->setText(tr("The configuration must be nonempty and no larger than 1 MiB."));
+        return;
+    }
+    QMessageBox confirm(QMessageBox::Warning, tr("Review initial configuration"),
+        tr("Create /opt/dnscrypt-proxy/dnscrypt-proxy.toml from the configuration in the editor? "
+           "Existing configuration will never be overwritten. This does not install or start the service.\n\n"
+           "Review the entire configuration first, including listen addresses, resolver sources, "
+           "bootstrap resolvers and system DNS fallback. The official sample may enable plaintext "
+           "bootstrap DNS and may use port 53, which can conflict with AdGuard Home. "
+           "Use the port check on Start here for each listen address and port. "
+           "The panel does not validate the configuration or determine whether the settings are private.\n\n"
+           "Only continue if you have reviewed and explicitly accept all bootstrap and fallback behaviour."),
+        QMessageBox::Cancel | QMessageBox::Yes, this);
+    confirm.setDefaultButton(QMessageBox::Cancel);
+    if (confirm.exec() != QMessageBox::Yes)
+        return;
+    auto *snapshot = new QTemporaryFile(this);
+    if (!snapshot->open() || snapshot->write(bytes) != bytes.size() || !snapshot->flush()) {
+        m_status->setText(tr("Could not create a private temporary configuration. No system configuration was written."));
+        delete snapshot;
+        return;
+    }
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+    auto *process = new QProcess(this);
+    snapshot->setParent(process);
+    m_prepare->setEnabled(false);
+    m_status->setText(tr("Waiting for authorization to prepare the configuration…"));
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        m_prepare->setEnabled(true);
+        m_status->setText(tr("Could not start the authorization tool. No system configuration was written."));
+        process->deleteLater();
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process](int code, QProcess::ExitStatus status) {
+        m_prepare->setEnabled(true);
+        if (status == QProcess::NormalExit && code == 0)
+            m_status->setText(tr("Initial configuration created. It has not been validated; install the service separately."));
+        else if (status == QProcess::NormalExit && code == 81)
+            m_status->setText(tr("A configuration already exists. It was not overwritten."));
+        else if (status == QProcess::NormalExit && code == 65)
+            m_status->setText(tr("The reviewed temporary configuration could not be read or no longer matched. No configuration was written."));
+        else if (status == QProcess::NormalExit && code == 78)
+            m_status->setText(tr("System directories are missing or unsafe. Check /opt and its permissions with an administrator."));
+        else if (status == QProcess::NormalExit && code == 84)
+            m_status->setText(tr("Another control-panel service operation is in progress. Wait for it to finish and retry."));
+        else if (status == QProcess::NormalExit && code == 85)
+            m_status->setText(tr("The control panel could not safely lock its system operation file. Check /run with an administrator."));
+        else
+            m_status->setText(tr("Authorization was cancelled or configuration preparation failed. Check whether the file exists before retrying."));
+        process->deleteLater();
+    });
+    process->start(QStringLiteral("/usr/bin/pkexec"),
+                   {helper, QStringLiteral("prepare-dnscrypt-config"), snapshot->fileName(), digest});
 }
 
 void ConfigDraftDialog::saveCopy()

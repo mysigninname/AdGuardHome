@@ -47,6 +47,11 @@ System tray icon** selects either the original icon or a white icon with a
 transparent background; the setting does not change the window icon. The
 white icon is intended for darker tray backgrounds.
 
+The web address is not detected automatically. After initial AdGuard Home setup,
+enter the browser address in **AdGuard Home > AdGuard Home web interface** and
+select **Save address**. Browser fragments such as `#/dashboard` are supported;
+connection checks omit the fragment. Credentials and query strings are rejected.
+
 Each service card has a service indicator: flashing green for running, static
 red for stopped, failed, or not installed, and grey for unknown status or a
 status check in progress. Text labels identify the state without relying on colour.
@@ -257,9 +262,18 @@ not establish that an existing installation belongs to the panel.
 Before writing installed files, the helper checks the selected init system's
 required tools and secure system directories. dnscrypt-proxy installation also
 requires an existing root-owned, non-group/world-writable regular configuration
-at `/opt/dnscrypt-proxy/dnscrypt-proxy.toml`; the panel does not create one.
-Review its settings, including any plaintext bootstrap or fallback, before
-installing. The preflight does not validate the configuration, identify ownership
+at `/opt/dnscrypt-proxy/dnscrypt-proxy.toml`. After verifying an online download,
+select **Open configuration sample from download** to have the panel read
+`example-dnscrypt-proxy.toml` from that archive directly into the editor.
+The offline install section offers **Open configuration sample from archive**
+after inspection. The archive digest is checked again before reading its sample;
+no files are extracted into the system. Review and edit the sample, then choose
+**Prepare initial system configuration** and
+authorize its creation. This never overwrites an existing configuration and
+does not install or start the service. Review all settings, including plaintext
+bootstrap, fallback and listen ports, before confirming. The editor does not
+validate the configuration or check the sample's origin or version. The
+preflight does not validate the configuration, identify ownership
 of existing services, verify the active init system, ensure sufficient disk
 space, or guarantee ports are available. It is not a safety guarantee.
 It does not detect service aliases, alternate unit directories, differently
@@ -480,8 +494,11 @@ status.
 
 Qt selects its platform plugin from the session environment. Wayland requires
 the Qt Wayland plugin; XWayland requires an X11 plugin and an available X server.
-The system appearance is taken from Qt's palette at startup; restart the
-application to pick up later system theme changes.
+System appearance uses the desktop appearance portal when available. Otherwise,
+it checks `GTK_THEME`, the Xfce theme name and GTK 3 settings for a dark theme,
+then falls back to Qt's startup palette. Theme-name detection is a heuristic and
+may not recognize every theme; select **Appearance > Dark** or **Light** if
+needed. Restart the application to pick up later system theme changes.
 
 The application has been built and its status parser and offscreen Qt widgets
 tested on Ubuntu 24.04 x86-64 using Qt 6.4.2. This does not verify actual service

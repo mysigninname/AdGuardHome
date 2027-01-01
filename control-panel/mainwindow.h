@@ -24,13 +24,17 @@ protected:
 
 private:
     void applyAppearance(int index);
+    void detectSystemAppearance();
     void openAdGuard();
+    void saveAdGuardAddress();
     void checkAdGuard();
     void showFromTray();
     QUrl adGuardAddress() const;
 
     QPalette m_systemPalette;
     QString m_systemStyle;
+    int m_systemAppearance = 0;
+    int m_appearance = 0;
     QLineEdit *m_address;
     QLabel *m_connectionStatus;
     QPushButton *m_checkConnection;

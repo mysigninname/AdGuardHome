@@ -1,5 +1,6 @@
 #include "archivecard.h"
 #include "advicebutton.h"
+#include "configdraftdialog.h"
 #include "portcheck.h"
 
 #include <QCoreApplication>
@@ -54,6 +55,20 @@ ArchiveCard::ArchiveCard(const QString &name, ServiceId service, QWidget *parent
     }
     connect(m_choose, &QPushButton::clicked, this, &ArchiveCard::chooseArchive);
     connect(m_install, &QPushButton::clicked, this, &ArchiveCard::install);
+    if (m_service == ServiceId::DnscryptProxy) {
+        auto *prepare = new QPushButton(tr("Open configuration sample from archive…"), this);
+        layout->addWidget(prepare);
+        connect(prepare, &QPushButton::clicked, this, [this] {
+            if (!m_canInstall || !m_choose->isEnabled()) {
+                QMessageBox::warning(this, tr("Inspect archive first"),
+                                     tr("Select and inspect a compatible archive before opening its sample."));
+                return;
+            }
+            ConfigDraftDialog dialog(this);
+            dialog.loadArchiveSample(m_selectedPath, m_sha256);
+            dialog.exec();
+        });
+    }
 
     auto *downloads = new QGroupBox(tr("Previously downloaded archives"), this);
     auto *downloadsLayout = new QVBoxLayout(downloads);
@@ -286,8 +301,8 @@ void ArchiveCard::install()
         } else if (status == QProcess::NormalExit && code == 80) {
             m_report->setText(tr("Installation stopped before changing system files: provide a "
                                  "root-owned, non-group/world-writable regular configuration at "
-                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Review its settings, "
-                                 "including any plaintext bootstrap or fallback, before retrying."));
+                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Use Prepare or edit "
+                                 "dnscrypt-proxy configuration to review and create it, then retry."));
         } else if (status == QProcess::NormalExit && code == 81) {
             m_report->setText(tr("Installation stopped before changing system files: an executable, "
                                  "backup, or service definition already exists at a checked path. "

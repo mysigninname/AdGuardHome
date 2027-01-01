@@ -14,7 +14,13 @@
 #include <QCloseEvent>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
+#include <QDBusVariant>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFormLayout>
 #include <QIcon>
 #include <QLabel>
@@ -31,6 +37,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStyle>
+#include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QTimer>
 #include <QTabWidget>
@@ -213,7 +220,7 @@ MainWindow::MainWindow(QWidget *parent)
     dnscryptLayout->addWidget(dnscryptInstallation);
     dnscryptLayout->addWidget(new ConfigCheckCard(content));
     integrationLayout->addWidget(new IntegrationCard(content));
-    auto *editDraft = new QPushButton(tr("Edit dnscrypt-proxy configuration draft…"), content);
+    auto *editDraft = new QPushButton(tr("Prepare or edit dnscrypt-proxy configuration…"), content);
     connect(editDraft, &QPushButton::clicked, this, [this] {
         ConfigDraftDialog dialog(this);
         dialog.exec();
@@ -269,6 +276,10 @@ MainWindow::MainWindow(QWidget *parent)
     urlLink->setWordWrap(true);
     connect(urlLink, &QLabel::linkActivated, this, [this] { openAdGuard(); });
     webLayout->addRow(tr("Server URL:"), urlLink);
+    auto *saveAddress = new QPushButton(tr("Save address"), webGroup);
+    saveAddress->setObjectName(QStringLiteral("saveAdGuardAddress"));
+    connect(saveAddress, &QPushButton::clicked, this, &MainWindow::saveAdGuardAddress);
+    webLayout->addRow(saveAddress);
     auto *open = new QPushButton(tr("Open web interface"), webGroup);
     connect(open, &QPushButton::clicked, this, &MainWindow::openAdGuard);
     webLayout->addRow(open);
@@ -278,8 +289,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_connectionStatus->setWordWrap(true);
     webLayout->addRow(m_connectionStatus);
     webLayout->addRow(adviceButton(tr("AdGuard Home interface"),
-        tr("The initial setup usually uses port 3000. After setup, use the address and port "
-           "configured in AdGuard Home. The interface may be unavailable while the service is stopped."),
+        tr("The initial setup usually uses port 3000. After setup, enter the address used in your browser "
+           "and select Save address. The tray uses this address too. The address is not detected "
+           "automatically, and the interface may be unavailable while the service is stopped."),
         webGroup));
     adguardLayout->addWidget(webGroup);
 
@@ -290,6 +302,7 @@ MainWindow::MainWindow(QWidget *parent)
     int savedAppearance = settings.value(QStringLiteral("appearance"), 0).toInt();
     if (savedAppearance < 0 || savedAppearance > 2)
         savedAppearance = 0;
+    m_appearance = savedAppearance;
     auto *appearance = menuBar()->addMenu(tr("&Appearance"));
     auto *appearanceActions = new QActionGroup(this);
     appearanceActions->setExclusive(true);
@@ -304,9 +317,11 @@ MainWindow::MainWindow(QWidget *parent)
     applyAppearance(savedAppearance);
     connect(appearanceActions, &QActionGroup::triggered, this, [this](QAction *action) {
         const int index = action->data().toInt();
+        m_appearance = index;
         QSettings().setValue(QStringLiteral("appearance"), index);
         applyAppearance(index);
     });
+    detectSystemAppearance();
 
     auto *settingsMenu = menuBar()->addMenu(tr("&Settings"));
     m_closeToTray = settingsMenu->addAction(tr("Close to system tray"));
@@ -462,6 +477,8 @@ void MainWindow::showFromTray()
 
 void MainWindow::applyAppearance(int index)
 {
+    if (index == 0 && m_systemAppearance != 0)
+        index = m_systemAppearance;
     const QString styleSheet = this->styleSheet();
     setStyleSheet({});
     if (index == 0) {
@@ -495,12 +512,78 @@ void MainWindow::applyAppearance(int index)
     setStyleSheet(styleSheet);
 }
 
+void MainWindow::detectSystemAppearance()
+{
+    const auto applyDetected = [this](int appearance) {
+        m_systemAppearance = appearance;
+        if (m_appearance == 0)
+            applyAppearance(0);
+    };
+    const auto themeAppearance = [](const QString &theme) {
+        return theme.contains(QStringLiteral("dark"), Qt::CaseInsensitive) ? 2 : 0;
+    };
+    const auto fallback = [this, applyDetected, themeAppearance] {
+        const QString overrideTheme = qEnvironmentVariable("GTK_THEME");
+        if (!overrideTheme.isEmpty()) {
+            applyDetected(themeAppearance(overrideTheme));
+            return;
+        }
+        auto call = QDBusMessage::createMethodCall(
+            QStringLiteral("org.xfce.Xfconf"), QStringLiteral("/org/xfce/Xfconf"),
+            QStringLiteral("org.xfce.Xfconf"), QStringLiteral("GetProperty"));
+        call.setArguments({QStringLiteral("xsettings"), QStringLiteral("/Net/ThemeName")});
+        auto *watcher = new QDBusPendingCallWatcher(
+            QDBusConnection::sessionBus().asyncCall(call, 1500), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this,
+                [applyDetected, themeAppearance](QDBusPendingCallWatcher *finished) {
+            const QDBusPendingReply<QDBusVariant> reply = *finished;
+            int appearance = 0;
+            const QString theme = reply.isError() ? QString() : reply.value().variant().toString();
+            if (!theme.isEmpty())
+                appearance = themeAppearance(theme);
+            else {
+                QSettings gtk(QDir(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation))
+                                  .filePath(QStringLiteral("gtk-3.0/settings.ini")),
+                              QSettings::IniFormat);
+                appearance = themeAppearance(gtk.value(QStringLiteral("Settings/gtk-theme-name")).toString());
+                if (gtk.value(QStringLiteral("Settings/gtk-application-prefer-dark-theme")).toBool())
+                    appearance = 2;
+            }
+            applyDetected(appearance);
+            finished->deleteLater();
+        });
+    };
+    auto call = QDBusMessage::createMethodCall(
+        QStringLiteral("org.freedesktop.portal.Desktop"),
+        QStringLiteral("/org/freedesktop/portal/desktop"),
+        QStringLiteral("org.freedesktop.portal.Settings"), QStringLiteral("Read"));
+    call.setArguments({QStringLiteral("org.freedesktop.appearance"), QStringLiteral("color-scheme")});
+    auto *watcher = new QDBusPendingCallWatcher(
+        QDBusConnection::sessionBus().asyncCall(call, 1500), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this,
+            [applyDetected, fallback](QDBusPendingCallWatcher *finished) {
+        const QDBusPendingReply<QDBusVariant> reply = *finished;
+        QVariant value;
+        if (!reply.isError())
+            value = reply.value().variant();
+        if (value.metaType() == QMetaType::fromType<QDBusVariant>())
+            value = value.value<QDBusVariant>().variant();
+        bool ok = false;
+        const uint scheme = value.toUInt(&ok);
+        if (ok && (scheme == 1 || scheme == 2))
+            applyDetected(scheme == 1 ? 2 : 1);
+        else
+            fallback();
+        finished->deleteLater();
+    });
+}
+
 void MainWindow::openAdGuard()
 {
     const QUrl url = adGuardAddress();
     if (url.isEmpty()) {
         QMessageBox::warning(this, tr("Invalid address"),
-                             tr("Enter an HTTP or HTTPS address without credentials, a query, or a fragment, "
+                             tr("Enter an HTTP or HTTPS address without credentials or a query, "
                                 "for example http://127.0.0.1:3000."));
         return;
     }
@@ -512,11 +595,30 @@ void MainWindow::openAdGuard()
     }
 }
 
+void MainWindow::saveAdGuardAddress()
+{
+    const QUrl url = adGuardAddress();
+    if (url.isEmpty()) {
+        QMessageBox::warning(this, tr("Invalid address"),
+                             tr("Enter an HTTP or HTTPS address without credentials or a query."));
+        return;
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("adguard/address"), url.toString());
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        QMessageBox::warning(this, tr("Address not saved"),
+                             tr("Could not save the web address. Check the settings file permissions."));
+        return;
+    }
+    m_connectionStatus->setText(tr("Address saved. Connection not checked."));
+}
+
 QUrl MainWindow::adGuardAddress() const
 {
     const QUrl url = QUrl::fromUserInput(m_address->text().trimmed());
     if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))
-        || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery() || url.hasFragment())
+        || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery())
         return {};
     return url;
 }
@@ -526,11 +628,12 @@ void MainWindow::checkAdGuard()
     QUrl url = adGuardAddress();
     if (url.isEmpty()) {
         m_connectionStatus->setText(tr("Invalid address. Enter an HTTP or HTTPS address without "
-                                       "credentials, a query, or a fragment."));
+                                       "credentials or a query."));
         return;
     }
 
     QSettings().setValue(QStringLiteral("adguard/address"), url.toString());
+    url.setFragment(QString());
     QString path = url.path();
     if (!path.endsWith(QLatin1Char('/')))
         path.append(QLatin1Char('/'));

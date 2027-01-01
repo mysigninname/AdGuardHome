@@ -20,6 +20,7 @@ class PrivilegedHelperTest : public QObject
 private slots:
     void rejectsInvalidProtocol();
     void authorizedPortCheck();
+    void prepareDnscryptConfig();
     void failedStopPreservesFiles();
     void uninstallFailuresPreserveRemainingFiles();
     void archiveSnapshot();
@@ -31,6 +32,50 @@ private slots:
     void ownedUninstallNonSystemd();
     void operationLock();
 };
+
+void PrivilegedHelperTest::prepareDnscryptConfig()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable())
+        QSKIP("Root and bubblewrap are required for this fixture.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("reviewed.toml"));
+    QFile input(path);
+    QVERIFY(input.open(QIODevice::WriteOnly));
+    const QByteArray contents("listen_addresses = ['127.0.0.1:5353']\n");
+    QCOMPARE(input.write(contents), qint64(contents.size()));
+    input.close();
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex());
+    const QString helper = QDir(QFileInfo(QCoreApplication::arguments().at(0)).absolutePath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; "
+        "if \"$1\" prepare-dnscrypt-config /tmp/reviewed.toml "
+        "0000000000000000000000000000000000000000000000000000000000000000; then exit 1; fi; "
+        "test ! -e /opt/dnscrypt-proxy; "
+        "\"$1\" prepare-dnscrypt-config /tmp/reviewed.toml \"$2\"; "
+        "cmp /tmp/reviewed.toml /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "test \"$(stat -c '%u:%a' /opt/dnscrypt-proxy/dnscrypt-proxy.toml)\" = 0:600; "
+        "if \"$1\" prepare-dnscrypt-config /tmp/reviewed.toml \"$2\"; then exit 1; fi; "
+        "cmp /tmp/reviewed.toml /opt/dnscrypt-proxy/dnscrypt-proxy.toml");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                          QStringLiteral("/"), QStringLiteral("/"),
+                          QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
+                          QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
+                          QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                          QStringLiteral("--"), QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                          script, QStringLiteral("sh"), helper, digest});
+    QVERIFY(process.waitForFinished(15000));
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
 
 void PrivilegedHelperTest::installCreatesMissingOpt()
 {

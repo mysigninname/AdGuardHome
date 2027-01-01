@@ -14,6 +14,7 @@ class ConfigDraftDialog : public QDialog
 
 public:
     explicit ConfigDraftDialog(QWidget *parent = nullptr);
+    void loadArchiveSample(const QString &archivePath, const QString &sha256);
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -23,6 +24,7 @@ private:
     bool confirmDiscard();
     void openFile();
     void saveCopy();
+    void prepareInitialConfig();
     void openReference();
     void findIn(QPlainTextEdit *editor);
 
@@ -35,5 +37,7 @@ private:
     QLabel *m_referenceStatus;
     QLabel *m_searchStatus;
     QPushButton *m_save;
+    QPushButton *m_prepare;
     QString m_referencePath;
+    bool m_loadingSample = false;
 };

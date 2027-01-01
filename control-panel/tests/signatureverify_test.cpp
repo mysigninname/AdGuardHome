@@ -32,12 +32,35 @@ class SignatureVerifyTest : public QObject
 private slots:
     void archiveHash();
     void bundledMinisign();
+    void archiveSample();
     void missingAndErrors();
     void mockVerifier();
     void officialFixture();
     void adguardCases();
     void adguardOfficialFixture();
 };
+
+void SignatureVerifyTest::archiveSample()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("release.tar.gz"));
+    const QByteArray text("# sample\nlisten_addresses = ['127.0.0.1:53']\n");
+    const QByteArray name("linux-x86_64/example-dnscrypt-proxy.toml");
+    QVERIFY(TestArchive::make(path, {{name, text}}));
+    QString sample;
+    QVERIFY(readDnscryptSample(path, archiveSha256(path), sample));
+    QCOMPARE(sample, QString::fromUtf8(text));
+    QVERIFY(!readDnscryptSample(path, QString(64, QLatin1Char('0')), sample));
+    QVERIFY(TestArchive::make(path, {{name, text}, {name, text}}));
+    QVERIFY(!readDnscryptSample(path, archiveSha256(path), sample));
+    QVERIFY(TestArchive::make(path, {{name, {}, true}}));
+    QVERIFY(!readDnscryptSample(path, archiveSha256(path), sample));
+    QVERIFY(TestArchive::make(path, {{name, QByteArray("bad\0text", 8)}}));
+    QVERIFY(!readDnscryptSample(path, archiveSha256(path), sample));
+    QVERIFY(TestArchive::make(path, {{"linux-x86_64/other", text}}));
+    QVERIFY(!readDnscryptSample(path, archiveSha256(path), sample));
+}
 
 void SignatureVerifyTest::bundledMinisign()
 {

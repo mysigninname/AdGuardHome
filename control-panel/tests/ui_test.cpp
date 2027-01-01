@@ -16,6 +16,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDBusConnection>
+#include <QDBusVariant>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -65,6 +67,34 @@ public:
     QUrl url;
 public slots:
     void capture(const QUrl &value) { url = value; }
+};
+
+class FakeXfconf : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.xfce.Xfconf")
+public slots:
+    QDBusVariant GetProperty(const QString &channel, const QString &property)
+    {
+        return QDBusVariant(channel == QLatin1String("xsettings")
+                            && property == QLatin1String("/Net/ThemeName")
+                                ? QVariant(QStringLiteral("MX-Example-Dark")) : QVariant(QString()));
+    }
+};
+
+class FakeAppearancePortal : public QObject
+{
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.portal.Settings")
+public:
+    uint scheme = 1;
+    int calls = 0;
+public slots:
+    QDBusVariant Read(const QString &, const QString &)
+    {
+        ++calls;
+        return QDBusVariant(QVariant::fromValue(QDBusVariant(QVariant::fromValue(scheme))));
+    }
 };
 
 class FixtureReply : public QNetworkReply
@@ -179,6 +209,8 @@ class UiTest : public QObject
 
 private slots:
     void preview();
+    void systemAppearance();
+    void desktopAppearance();
     void menusAndTray();
     void trayLifecycle();
     void bundledPluginIsolation();
@@ -202,6 +234,7 @@ private slots:
     void localVersionChecks();
     void configurationPathKeyboardFocus();
     void configurationDraftSave();
+    void configurationArchiveSample();
     void configurationDraftDiscard();
     void configurationReference();
     void integrationHealth();
@@ -401,6 +434,104 @@ void UiTest::preview()
     QCOMPARE(QApplication::style()->objectName(), systemStyle);
 }
 
+void UiTest::systemAppearance()
+{
+    QTemporaryDir settingsDir;
+    QVERIFY(settingsDir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    const QByteArray oldTheme = qgetenv("GTK_THEME");
+    const auto restore = qScopeGuard([oldTheme] {
+        if (oldTheme.isNull())
+            qunsetenv("GTK_THEME");
+        else
+            qputenv("GTK_THEME", oldTheme);
+    });
+    qputenv("GTK_THEME", QByteArrayLiteral("Example-Dark"));
+    MainWindow window;
+    QTRY_COMPARE_WITH_TIMEOUT(QApplication::palette().color(QPalette::Window), QColor("#161b22"), 5000);
+    auto *appearance = window.menuBar()->actions().first()->menu();
+    QVERIFY(appearance);
+    appearance->actions().at(1)->trigger();
+    QCOMPARE(QApplication::palette().color(QPalette::Window), QColor("#f6f8fa"));
+    appearance->actions().at(0)->trigger();
+    QCOMPARE(QApplication::palette().color(QPalette::Window), QColor("#161b22"));
+}
+
+void UiTest::desktopAppearance()
+{
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        QSKIP("A session D-Bus is required.");
+    FakeXfconf xfconf;
+    if (!bus.registerService(QStringLiteral("org.xfce.Xfconf")))
+        QSKIP("The Xfce settings service is already in use.");
+    const auto releaseXfconf = qScopeGuard([&bus] {
+        bus.unregisterObject(QStringLiteral("/org/xfce/Xfconf"));
+        bus.unregisterService(QStringLiteral("org.xfce.Xfconf"));
+    });
+    QVERIFY(bus.registerObject(QStringLiteral("/org/xfce/Xfconf"), &xfconf,
+                               QDBusConnection::ExportAllSlots));
+    const QByteArray oldTheme = qgetenv("GTK_THEME");
+    const auto restore = qScopeGuard([oldTheme] {
+        if (oldTheme.isNull())
+            qunsetenv("GTK_THEME");
+        else
+            qputenv("GTK_THEME", oldTheme);
+    });
+    qunsetenv("GTK_THEME");
+    QTemporaryDir settingsDir;
+    QVERIFY(settingsDir.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDir.path());
+    QApplication::setPalette(QApplication::style()->standardPalette());
+    QVERIFY(QApplication::palette().color(QPalette::Window) != QColor("#161b22"));
+    {
+        MainWindow window;
+        QTRY_COMPARE_WITH_TIMEOUT(QApplication::palette().color(QPalette::Window),
+                                  QColor("#161b22"), 5000);
+    }
+    FakeAppearancePortal portal;
+    if (!bus.registerService(QStringLiteral("org.freedesktop.portal.Desktop")))
+        QSKIP("The desktop portal service is already in use.");
+    const auto releasePortal = qScopeGuard([&bus] {
+        bus.unregisterObject(QStringLiteral("/org/freedesktop/portal/desktop"));
+        bus.unregisterService(QStringLiteral("org.freedesktop.portal.Desktop"));
+    });
+    QVERIFY(bus.registerObject(QStringLiteral("/org/freedesktop/portal/desktop"), &portal,
+                               QDBusConnection::ExportAllSlots));
+    portal.scheme = 2;
+    {
+        MainWindow window;
+        QTRY_COMPARE_WITH_TIMEOUT(QApplication::palette().color(QPalette::Window),
+                                  QColor("#f6f8fa"), 5000);
+        auto *appearance = window.menuBar()->actions().first()->menu();
+        QVERIFY(appearance);
+        appearance->actions().at(2)->trigger();
+        QCOMPARE(QApplication::palette().color(QPalette::Window), QColor("#161b22"));
+    }
+    QSettings().remove(QStringLiteral("appearance"));
+    portal.scheme = 1;
+    QApplication::setPalette(QApplication::style()->standardPalette());
+    QVERIFY(QApplication::palette().color(QPalette::Window) != QColor("#161b22"));
+    {
+        MainWindow window;
+        QTRY_COMPARE_WITH_TIMEOUT(QApplication::palette().color(QPalette::Window),
+                                  QColor("#161b22"), 5000);
+    }
+    QApplication::setPalette(QApplication::style()->standardPalette());
+    {
+        const int previousCalls = portal.calls;
+        MainWindow window;
+        auto *appearance = window.menuBar()->actions().first()->menu();
+        QVERIFY(appearance);
+        appearance->actions().at(1)->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(portal.calls > previousCalls, 5000);
+        QTest::qWait(100);
+        QCOMPARE(QApplication::palette().color(QPalette::Window), QColor("#f6f8fa"));
+    }
+}
+
 void UiTest::menusAndTray()
 {
     QTemporaryDir settingsDir;
@@ -425,13 +556,14 @@ void UiTest::menusAndTray()
     auto *monochrome = window.findChild<QAction *>(QStringLiteral("trayIconMonochrome"));
     auto *tray = window.findChild<QSystemTrayIcon *>();
     auto *link = window.findChild<QLabel *>(QStringLiteral("adguardUrlLink"));
+    auto *saveAddress = window.findChild<QPushButton *>(QStringLiteral("saveAdGuardAddress"));
     QLineEdit *address = nullptr;
     for (auto *edit : window.findChildren<QLineEdit *>()) {
         if (edit->accessibleName() == QStringLiteral("AdGuard Home interface address"))
             address = edit;
     }
     QVERIFY(setting && help && about && show && quit && copy && trayOpen && link && address
-            && original && monochrome && tray);
+            && original && monochrome && tray && saveAddress);
     QVERIFY(!setting->isChecked());
     QVERIFY(original->isChecked());
     const QImage originalImage = window.windowIcon().pixmap(64, 64).toImage();
@@ -448,10 +580,12 @@ void UiTest::menusAndTray()
     QCOMPARE(tray->icon().pixmap(64, 64).toImage(), monochromeImage);
     QCOMPARE(window.windowIcon().pixmap(64, 64).toImage(), originalImage);
 
-    const QString url = QStringLiteral("http://127.0.0.1:8080/");
+    const QString url = QStringLiteral("http://127.0.0.1/#/dashboard");
     address->setText(url);
     QVERIFY(link->text().contains(url));
     QVERIFY(trayOpen->text().contains(url));
+    saveAddress->click();
+    QCOMPARE(QSettings().value(QStringLiteral("adguard/address")).toString(), url);
     QApplication::clipboard()->clear();
     copy->trigger();
     QCOMPARE(QApplication::clipboard()->text(), url);
@@ -482,6 +616,13 @@ void UiTest::menusAndTray()
     QVERIFY(!trayOpen->isEnabled());
     QVERIFY(!link->text().contains(QStringLiteral("secret")));
     QVERIFY(!trayOpen->text().contains(QStringLiteral("secret")));
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box)
+            box->accept();
+    });
+    saveAddress->click();
+    QCOMPARE(QSettings().value(QStringLiteral("adguard/address")).toString(), url);
 
     QString helpText;
     QTimer::singleShot(0, [&helpText] {
@@ -507,6 +648,16 @@ void UiTest::menusAndTray()
     setting->setChecked(true);
     QCOMPARE(QSettings().value(QStringLiteral("closeToTray")).toBool(), true);
     MainWindow second;
+    QLineEdit *savedAddress = nullptr;
+    for (auto *edit : second.findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("AdGuard Home interface address"))
+            savedAddress = edit;
+    }
+    QVERIFY(savedAddress);
+    QCOMPARE(savedAddress->text(), url);
+    auto *savedTrayUrl = second.findChild<QAction *>(QStringLiteral("trayOpenUrl"));
+    QVERIFY(savedTrayUrl);
+    QVERIFY(savedTrayUrl->text().contains(url));
     auto *saved = second.findChild<QAction *>(QStringLiteral("closeToTray"));
     QVERIFY(saved && saved->isChecked());
     auto *savedIcon = second.findChild<QAction *>(QStringLiteral("trayIconMonochrome"));
@@ -779,7 +930,7 @@ void UiTest::adGuardConnection()
             address = edit;
     }
     QVERIFY(address);
-    address->setText(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    address->setText(QStringLiteral("http://127.0.0.1:%1/#/dashboard").arg(server.serverPort()));
     QPushButton *check = nullptr;
     for (auto *button : window.findChildren<QPushButton *>()) {
         if (button->text() == QStringLiteral("Check connection"))
@@ -1555,6 +1706,38 @@ void UiTest::configurationPathKeyboardFocus()
     QTRY_COMPARE(QApplication::focusWidget(), config);
 }
 
+void UiTest::configurationArchiveSample()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("release.tar.gz"));
+    const QByteArray sample("# Official release sample\nlisten_addresses = ['127.0.0.1:53']\n");
+    QVERIFY(TestArchive::make(archive, {{"linux-x86_64/example-dnscrypt-proxy.toml", sample}}));
+    QFile file(archive);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
+    ConfigDraftDialog dialog;
+    dialog.loadArchiveSample(archive, digest);
+    QPlainTextEdit *editor = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+    }
+    QVERIFY(editor);
+    QTRY_VERIFY_WITH_TIMEOUT(editor->isEnabled(), 7000);
+    QCOMPARE(editor->toPlainText(), QString::fromUtf8(sample));
+    ConfigDraftDialog changed;
+    changed.loadArchiveSample(archive, QString(64, QLatin1Char('0')));
+    QLabel *status = nullptr;
+    for (auto *label : changed.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Draft status"))
+            status = label;
+    }
+    QVERIFY(status);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Could not load the sample")), 7000);
+}
+
 void UiTest::configurationDraftSave()
 {
     QTemporaryDir directory;
@@ -1571,13 +1754,17 @@ void UiTest::configurationDraftSave()
     QVERIFY(QTest::qWaitForWindowExposed(&dialog));
     QPushButton *open = nullptr;
     QPushButton *save = nullptr;
+    QPushButton *prepare = nullptr;
     for (auto *button : dialog.findChildren<QPushButton *>()) {
         if (button->text() == QStringLiteral("Open file…"))
             open = button;
         if (button->text() == QStringLiteral("Save new copy…"))
             save = button;
+        if (button->text() == QStringLiteral("Prepare initial system configuration…"))
+            prepare = button;
     }
-    QVERIFY(open && save);
+    QVERIFY(open && save && prepare);
+    QVERIFY(!prepare->isEnabled());
     QTimer::singleShot(0, [&] {
         auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
         QVERIFY(chooser);
@@ -1586,6 +1773,7 @@ void UiTest::configurationDraftSave()
     });
     open->click();
     QVERIFY(save->isEnabled());
+    QVERIFY(prepare->isEnabled());
     QPlainTextEdit *editor = nullptr;
     for (auto *candidate : dialog.findChildren<QPlainTextEdit *>()) {
         if (candidate->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))

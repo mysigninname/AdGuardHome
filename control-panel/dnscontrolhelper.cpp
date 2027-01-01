@@ -439,6 +439,43 @@ bool writeExecutable(const char *path, const void *data, size_t size)
     return writeFileFixed(path, data, size, 0755);
 }
 
+int prepareDnscryptConfig(const char *path, const char *digest)
+{
+    if (!validDigest(digest))
+        return 64;
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return 65;
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return 65;
+    }
+    struct stat info {};
+    constexpr qint64 limit = 1024 * 1024;
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_size <= 0 || info.st_size > limit)
+        return 65;
+    const QByteArray contents = file.read(limit + 1);
+    if (file.error() != QFileDevice::NoError || contents.size() != info.st_size
+        || QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex() != QByteArray(digest))
+        return 65;
+    if (!secureDirectory("/") || !secureDirectory("/etc")
+        || (!secureDirectory("/opt") && !pathAbsent("/opt")))
+        return 78;
+    if (!pathAbsent("/opt/dnscrypt-proxy")
+        && !secureDirectory("/opt/dnscrypt-proxy"))
+        return 78;
+    if (!pathAbsent("/opt/dnscrypt-proxy/dnscrypt-proxy.toml"))
+        return 81;
+    if (!mkdirFixed("/opt", 0755) || !secureDirectory("/opt")
+        || !mkdirFixed("/opt/dnscrypt-proxy", 0755)
+        || !secureDirectory("/opt/dnscrypt-proxy"))
+        return 78;
+    return writeFileFixed("/opt/dnscrypt-proxy/dnscrypt-proxy.toml",
+                          contents.constData(), contents.size(), 0600) ? 0 : 73;
+}
+
 bool extractExecutable(const char *archivePath, const char *expectedDigest, const char *name,
                        std::vector<unsigned char> &output)
 {
@@ -987,6 +1024,12 @@ int main(int argc, char **argv)
         std::printf("%d %d %d %d\n", static_cast<int>(result.tcp.state), result.tcp.errorCode,
                     static_cast<int>(result.udp.state), result.udp.errorCode);
         return 0;
+    }
+    if (argc == 4 && ::strcmp(argv[1], "prepare-dnscrypt-config") == 0) {
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
+        return prepareDnscryptConfig(argv[2], argv[3]);
     }
     if (argc == 6 && ::strcmp(argv[1], "install") == 0) {
         if (!validInit(argv[2]) || !validService(argv[3]) || !validDigest(argv[5]))

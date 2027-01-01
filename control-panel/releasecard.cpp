@@ -1,6 +1,7 @@
 #include "releasecard.h"
 #include "releaseasset.h"
 #include "signatureverify.h"
+#include "configdraftdialog.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -111,6 +112,20 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
     m_progress->hide();
     layout->addWidget(m_progress);
     layout->addWidget(m_update);
+    if (m_dnscrypt) {
+        auto *prepare = new QPushButton(tr("Open configuration sample from download…"), this);
+        layout->addWidget(prepare);
+        connect(prepare, &QPushButton::clicked, this, [this] {
+            if (!m_downloadReady) {
+                QMessageBox::warning(this, tr("Verify download first"),
+                                     tr("Download and verify the release before opening its configuration sample."));
+                return;
+            }
+            ConfigDraftDialog dialog(this);
+            dialog.loadArchiveSample(m_tempArchive, m_archiveDigest);
+            dialog.exec();
+        });
+    }
     m_result->setTextFormat(Qt::PlainText);
     m_result->setAccessibleName(tr("Latest release result"));
     m_result->setWordWrap(true);
@@ -597,8 +612,8 @@ void ReleaseCard::update()
         } else if (status == QProcess::NormalExit && code == 80) {
             m_result->setText(tr("Installation stopped before changing system files: provide a "
                                  "root-owned, non-group/world-writable regular configuration at "
-                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Review its settings, "
-                                 "including any plaintext bootstrap or fallback, before retrying."));
+                                 "/opt/dnscrypt-proxy/dnscrypt-proxy.toml. Use Prepare or edit "
+                                 "dnscrypt-proxy configuration to review and create it, then retry."));
         } else if (status == QProcess::NormalExit && code == 81) {
             m_result->setText(tr("Installation stopped before changing system files: an executable, "
                                  "backup, or service definition already exists at a checked path. "

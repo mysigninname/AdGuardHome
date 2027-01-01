@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QTemporaryFile>
+#include <QStringDecoder>
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -207,6 +208,60 @@ SignatureStatus runVerifier(const QString &path, const QStringList &arguments)
         return SignatureStatus::Error;
     return verifier.exitCode() == 0 ? SignatureStatus::Verified : SignatureStatus::Failed;
 }
+}
+
+bool readDnscryptSample(const QString &archivePath, const QString &expectedSha256, QString &sample)
+{
+    QTemporaryFile snapshot;
+    if (expectedSha256.size() != 64
+        || !snapshotFile(archivePath, snapshot, maxArchiveSize, expectedSha256)
+        || !snapshot.seek(0))
+        return false;
+    using ArchivePtr = std::unique_ptr<struct archive, decltype(&archive_read_free)>;
+    ArchivePtr reader(archive_read_new(), &archive_read_free);
+    if (!reader || archive_read_support_filter_gzip(reader.get()) != ARCHIVE_OK
+        || archive_read_support_format_tar(reader.get()) != ARCHIVE_OK
+        || archive_read_open_fd(reader.get(), snapshot.handle(), 32768) != ARCHIVE_OK)
+        return false;
+    QByteArray contents;
+    int matches = 0;
+    int entries = 0;
+    archive_entry *entry = nullptr;
+    int result;
+    while ((result = archive_read_next_header(reader.get(), &entry)) == ARCHIVE_OK) {
+        if (++entries > 10000)
+            return false;
+        const char *name = archive_entry_pathname(entry);
+        const QByteArray path = name ? QByteArray(name) : QByteArray();
+        if (path.isEmpty() || path.startsWith('/') || path.split('/').contains(".."))
+            return false;
+        if (path.split('/').last() != QByteArrayLiteral("example-dnscrypt-proxy.toml")) {
+            if (archive_read_data_skip(reader.get()) != ARCHIVE_OK)
+                return false;
+            continue;
+        }
+        if (++matches != 1 || archive_entry_filetype(entry) != AE_IFREG
+            || archive_entry_symlink(entry) || archive_entry_hardlink(entry)
+            || archive_entry_size(entry) <= 0 || archive_entry_size(entry) > 1024 * 1024)
+            return false;
+        char buffer[8192];
+        la_ssize_t count;
+        while ((count = archive_read_data(reader.get(), buffer, sizeof(buffer))) > 0) {
+            if (contents.size() + count > 1024 * 1024)
+                return false;
+            contents.append(buffer, count);
+        }
+        if (count < 0)
+            return false;
+    }
+    if (result != ARCHIVE_EOF || matches != 1 || contents.isEmpty())
+        return false;
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString decoded = decoder.decode(contents);
+    if (decoder.hasError() || decoded.contains(QChar::Null))
+        return false;
+    sample = decoded;
+    return true;
 }
 
 SignatureStatus verifyDnscryptSignature(const QString &archivePath, const QString &expectedSha256,
