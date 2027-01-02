@@ -268,8 +268,9 @@ configuration information.
 ## Offline local installation
 
 Each offline install section lists matching archives found in the panel's
-`dns-control-download-*` folders under its home directory, including an adjacent
-AppImage `.home` directory. **Refresh downloaded files** checks locally without
+`dns-control-download-*` folders under its home directory. For dnscrypt-proxy
+it also lists versioned folders under `dns-control-downloads`; both locations
+may be under an adjacent AppImage `.home` directory. **Refresh downloaded files** checks locally without
 network access; **Inspect selected download** repeats verification and CPU
 checks before installation. File presence alone does not establish validity or
 trust. The system Downloads folder is not scanned.

@@ -1169,12 +1169,24 @@ void UiTest::retainedDownloads()
     QVERIFY(dns.open(QIODevice::WriteOnly));
     dns.write("archive");
     dns.close();
+    const QString newDirectory = home.filePath(
+        QStringLiteral("dns-control-downloads/dnscrypt-proxy-linux_x86_64-2.1.23.tar.gz-test"));
+    QVERIFY(QDir().mkpath(newDirectory));
+    const QString newArchive = QDir(newDirectory).filePath(
+        QStringLiteral("dnscrypt-proxy-linux_x86_64-2.1.23.tar.gz"));
+    QFile newFile(newArchive);
+    QVERIFY(newFile.open(QIODevice::WriteOnly));
+    QCOMPARE(newFile.write("archive"), qint64(7));
+    newFile.close();
     QVERIFY(QFile::link(archive, QDir(dir).filePath(QStringLiteral("AdGuardHome_linux_link.tar.gz"))));
     QVERIFY(QMetaObject::invokeMethod(&adguard, "refreshDownloads"));
     QVERIFY(QMetaObject::invokeMethod(&dnscrypt, "refreshDownloads"));
     QCOMPARE(files->count(), 1);
     QCOMPARE(files->currentData().toString(), archive);
-    QCOMPARE(dnsFiles->count(), 1);
+    QCOMPARE(dnsFiles->count(), 2);
+    QVERIFY(dnsFiles->findData(newArchive) >= 0);
+    QVERIFY(dnsFiles->findData(dns.fileName()) >= 0);
+    QVERIFY(files->findData(newArchive) < 0);
     QVERIFY(status->text().contains(QStringLiteral("must be checked again")));
     QPushButton *inspect = nullptr;
     for (auto *button : adguard.findChildren<QPushButton *>()) {

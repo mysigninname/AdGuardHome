@@ -1,6 +1,7 @@
 #include "archivecard.h"
 #include "advicebutton.h"
 #include "configdraftdialog.h"
+#include "downloadextraction.h"
 #include "portcheck.h"
 
 #include <QCoreApplication>
@@ -101,8 +102,19 @@ void ArchiveCard::refreshDownloads()
     const QString pattern = m_service == ServiceId::AdGuardHome
         ? QStringLiteral("AdGuardHome_linux_*.tar.gz")
         : QStringLiteral("dnscrypt-proxy-linux_*.tar.gz");
-    const auto directories = home.entryInfoList({QStringLiteral("dns-control-download-*")},
-                                                QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    auto directories = home.entryInfoList({QStringLiteral("dns-control-download-*")},
+                                          QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    if (m_service == ServiceId::DnscryptProxy) {
+        const QFileInfo root(dnscryptDownloadsDirectory());
+        if (root.exists() && !root.isSymLink() && root.isDir()) {
+            if (!root.isReadable())
+                unreadable = true;
+            else
+                directories.append(QDir(root.filePath()).entryInfoList(
+                    {pattern + QStringLiteral("-*")},
+                    QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks));
+        }
+    }
     for (const QFileInfo &directory : directories) {
         if (!directory.isReadable()) {
             unreadable = true;
