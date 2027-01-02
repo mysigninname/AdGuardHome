@@ -39,10 +39,12 @@ private:
     QPushButton *m_button;
     QPushButton *m_download;
     QPushButton *m_update;
+    QPushButton *m_notes;
     QProgressBar *m_progress;
     QNetworkAccessManager *m_network;
     QString m_localVersion;
     QString m_latestVersion;
+    QString m_releaseNotes;
     QString m_assetUrl;
     QString m_assetName;
     QString m_assetDigest;

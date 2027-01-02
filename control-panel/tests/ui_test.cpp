@@ -1329,7 +1329,7 @@ void UiTest::releaseChecks()
     QVERIFY(server.listen(QHostAddress::LocalHost));
     int status = 200;
     int requests = 0;
-    QByteArray payload = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false})";
+    QByteArray payload = R"({"tag_name":"v1.2.3","draft":false,"prerelease":false,"body":"<b>Configuration changed</b>"})";
     QByteArray lastRequest;
     connect(&server, &QTcpServer::newConnection, &server, [&] {
         while (server.hasPendingConnections()) {
@@ -1360,6 +1360,21 @@ void UiTest::releaseChecks()
     QCOMPARE(requests, 0);
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("Latest stable release: v1.2.3")), 7000);
+    QPushButton *notes = nullptr;
+    for (auto *candidate : card.findChildren<QPushButton *>()) {
+        if (candidate->text() == QStringLiteral("Read latest release notes…"))
+            notes = candidate;
+    }
+    QVERIFY(notes && notes->isEnabled());
+    QTimer::singleShot(0, [] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        QTimer::singleShot(0, dialog, &QDialog::accept);
+        auto *text = dialog->findChild<QPlainTextEdit *>();
+        QVERIFY(text && text->isReadOnly());
+        QCOMPARE(text->toPlainText(), QStringLiteral("<b>Configuration changed</b>"));
+    });
+    notes->click();
     QVERIFY(result->text().contains(QStringLiteral("Use the local version check")));
     QVERIFY(lastRequest.startsWith("GET /latest HTTP/1.1"));
     QVERIFY(!lastRequest.toLower().contains("authorization:"));
@@ -1378,6 +1393,7 @@ void UiTest::releaseChecks()
     payload = R"({"tag_name":"v1.2.3","draft":false,"prerelease":true})";
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("unrecognized response")), 7000);
+    QVERIFY(!notes->isEnabled());
     QVERIFY(!lastRequest.toLower().contains("cookie:"));
 
     status = 302;

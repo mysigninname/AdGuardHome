@@ -4,6 +4,7 @@
 #include "configdraftdialog.h"
 
 #include <QCoreApplication>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -15,9 +16,10 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QPushButton>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QProcess>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSslSocket>
@@ -59,6 +61,7 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
       m_button(new QPushButton(tr("Check latest release online"), this)),
       m_download(new QPushButton(tr("Download and verify release"), this)),
       m_update(new QPushButton(tr("Install verified download…"), this)),
+      m_notes(new QPushButton(tr("Read latest release notes…"), this)),
       m_progress(new QProgressBar(this)),
       m_network(network ? network : new QNetworkAccessManager(this)),
       m_backend(detectServiceBackend()),
@@ -112,6 +115,28 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
     m_progress->hide();
     layout->addWidget(m_progress);
     layout->addWidget(m_update);
+    m_notes->setEnabled(false);
+    layout->addWidget(m_notes);
+    connect(m_notes, &QPushButton::clicked, this, [this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Release notes: %1").arg(m_latestVersion));
+        dialog.resize(700, 500);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *notice = new QLabel(tr("These are the latest release notes, not a complete compatibility "
+                                     "or configuration changelog. Review the project history separately."),
+                                  &dialog);
+        notice->setWordWrap(true);
+        layout->addWidget(notice);
+        auto *text = new QPlainTextEdit(&dialog);
+        text->setAccessibleName(tr("Latest release notes"));
+        text->setReadOnly(true);
+        text->setPlainText(m_releaseNotes);
+        layout->addWidget(text);
+        auto *close = new QPushButton(tr("Close"), &dialog);
+        layout->addWidget(close);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        dialog.exec();
+    });
     if (m_dnscrypt) {
         auto *prepare = new QPushButton(tr("Open configuration sample from download…"), this);
         layout->addWidget(prepare);
@@ -182,6 +207,8 @@ void ReleaseCard::check()
 {
     m_progress->hide();
     m_latestVersion.clear();
+    m_releaseNotes.clear();
+    m_notes->setEnabled(false);
     m_assetUrl.clear();
     m_downloadReady = false;
     m_download->setEnabled(false);
@@ -258,6 +285,11 @@ void ReleaseCard::check()
                                      "Check its release page manually."));
             } else {
                 m_latestVersion = tag;
+                const QJsonValue notes = object.value(QStringLiteral("body"));
+                if (notes.isString()) {
+                    m_releaseNotes = notes.toString();
+                    m_notes->setEnabled(!m_releaseNotes.trimmed().isEmpty());
+                }
                 m_assetUrl.clear();
                 m_assetName.clear();
                 m_assetDigest.clear();

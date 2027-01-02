@@ -16,7 +16,9 @@ also open and explicitly check a configurable AdGuard Home web interface and
 inspect local release archives, and check TCP and UDP DNS port availability.
 These operations do not require internet access when the interface is local.
 An optional online check displays the latest stable release from each project's
-official GitHub releases API. A separate offline check can run a selected
+official GitHub releases API and can show its release notes as plain text.
+These notes do not constitute a complete configuration compatibility history.
+A separate offline check can run a selected
 dnscrypt-proxy executable against a configuration without applying it.
 An offline text editor can create a separate dnscrypt-proxy configuration draft.
 An optional integration card checks a loopback-only
