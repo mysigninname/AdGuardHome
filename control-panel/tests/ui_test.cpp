@@ -267,6 +267,7 @@ private slots:
     void configurationDraftGuidance();
     void configurationReference();
     void archiveReference();
+    void downloadedReleaseReference();
     void settingsComparison();
     void openSystemConfiguration();
     void applyAndRestoreSystemConfiguration();
@@ -2692,6 +2693,67 @@ void UiTest::archiveReference()
     QCOMPARE(unboundDraft->toPlainText(), edited);
     QVERIFY(unboundReference->isReadOnly());
     unboundDraft->document()->setModified(false);
+}
+
+void UiTest::downloadedReleaseReference()
+{
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray oldHome = qgetenv("HOME");
+    const bool hadHome = qEnvironmentVariableIsSet("HOME");
+    const auto restore = qScopeGuard([&] {
+        if (hadHome)
+            qputenv("HOME", oldHome);
+        else
+            qunsetenv("HOME");
+    });
+    QVERIFY(qputenv("HOME", QFile::encodeName(home.path())));
+    QFile binary(QStringLiteral("/bin/true"));
+    QVERIFY(binary.open(QIODevice::ReadOnly));
+    const QByteArray executable = binary.readAll();
+    QStringList archives;
+    for (const QString &version : {QStringLiteral("2.1.21"), QStringLiteral("2.1.22")}) {
+        const QString name = QStringLiteral("dnscrypt-proxy-linux_x86_64-%1.tar.gz").arg(version);
+        const QString folder = home.filePath(QStringLiteral("dns-control-downloads/") + name + QStringLiteral("-test"));
+        QVERIFY(QDir().mkpath(folder));
+        const QString archive = QDir(folder).filePath(name);
+        QVERIFY(TestArchive::make(archive, {{"linux/dnscrypt-proxy", executable},
+            {"linux/example-dnscrypt-proxy.toml", ("# version " + version + "\n").toUtf8()}}));
+        archives.append(archive);
+        QFile saved(QDir(folder).filePath(QStringLiteral("example-dnscrypt-proxy.toml")));
+        QVERIFY(saved.open(QIODevice::WriteOnly));
+        QCOMPARE(saved.write("modified"), qint64(8));
+    }
+
+    ConfigDraftDialog dialog;
+    QPlainTextEdit *draft = nullptr;
+    QPlainTextEdit *reference = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            draft = edit;
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy reference sample"))
+            reference = edit;
+    }
+    auto *button = dialog.findChild<QPushButton *>(QStringLiteral("compareReleaseExample"));
+    QVERIFY(draft && reference && button);
+    draft->setEnabled(true);
+    draft->setPlainText(QStringLiteral("cache = true\n"));
+    QTimer::singleShot(0, [&] {
+        auto *choice = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+        QVERIFY(choice);
+        auto *list = choice->findChild<QComboBox *>();
+        QVERIFY(list);
+        QVERIFY(list->findText(archives.at(0)) >= 0);
+        const int index = list->findText(archives.at(1));
+        QVERIFY(index >= 0);
+        list->setCurrentIndex(index);
+        choice->accept();
+    });
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 10000);
+    QCOMPARE(reference->toPlainText(), QStringLiteral("# version 2.1.22\n"));
+    QVERIFY(reference->isReadOnly());
+    QCOMPARE(draft->toPlainText(), QStringLiteral("cache = true\n"));
 }
 
 void UiTest::settingsComparison()

@@ -524,16 +524,20 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
         m_temp->setAutoRemove(false);
         m_result->setText(tr("Signature verified. Extracting the matching executable…"));
         auto *extract = new DownloadExtraction(m_tempArchive, sha, m_temp->path(), this);
-        connect(extract, &DownloadExtraction::finished, this, [this, sha](bool ok, const QString &path) {
+        connect(extract, &DownloadExtraction::finished, this, [this, sha](bool ok, const QString &path, bool sampleSaved) {
             m_downloadReady = true;
             m_button->setEnabled(true);
             m_update->setEnabled(m_backend.init != InitSystem::Unknown);
             m_result->setText(tr("Verified download: %1\nSHA-256: %2\n"
-                                 "DNSCrypt signature verified for this downloaded snapshot.\n%3")
+                                 "DNSCrypt signature verified for this downloaded snapshot.\n%3\n%4")
                                   .arg(m_tempArchive, sha,
                                        ok ? tr("Extracted executable: %1").arg(path)
                                           : tr("Executable extraction failed. You can still open the "
-                                               "archive sample and check it against the archive.")));
+                                               "archive sample and check it against the archive."),
+                                       sampleSaved
+                                           ? tr("Saved read-only release example: %1").arg(
+                                               QDir(m_temp->path()).filePath(QStringLiteral("example-dnscrypt-proxy.toml")))
+                                           : tr("Could not save the release example. It remains available in the archive.")));
         });
         continues = true;
         extract->start();

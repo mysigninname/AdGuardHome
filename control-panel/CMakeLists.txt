@@ -162,7 +162,7 @@ if(BUILD_TESTING)
     add_test(NAME config-draft-io COMMAND config-draft-io-test)
 
     qt_add_executable(download-extraction-test
-        downloadextraction.cpp downloadextraction.h tests/downloadextraction_test.cpp)
+        downloadextraction.cpp downloadextraction.h configdraftio.cpp configdraftio.h tests/downloadextraction_test.cpp)
     target_include_directories(download-extraction-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(download-extraction-test PRIVATE Qt6::Test LibArchive::LibArchive)
     add_dependencies(download-extraction-test dns-archive-inspector)

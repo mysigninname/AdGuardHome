@@ -151,7 +151,8 @@ will run on the system.
 
 After a verified dnscrypt-proxy download, the panel extracts its executable
 into a private version-labelled folder under `~/dns-control-downloads/`.
-The archive and signature remain alongside it. Each download gets a separate
+It also saves a read-only `example-dnscrypt-proxy.toml` alongside the executable.
+The archive and signature remain alongside them. Each download gets a separate
 folder; existing releases are not replaced. The executable chooser starts in
 that directory. Extraction does not install or start the service; errors are
 shown and the verified archive remains available.
@@ -455,6 +456,10 @@ linked release archive in a read-only pane beside the draft. If no archive is
 linked, choose one; it is inspected before the example is read. This does not
 link the selected archive to the draft for validation or establish that its
 version matches. Check the archive's authenticity and version yourself.
+Downloaded releases are offered in a list; other archives can still be browsed.
+The example is read again from the chosen archive, so a changed saved copy
+cannot silently replace the original. Downloads made before this feature do not
+automatically acquire a separate example file.
 **Open reference sample** instead opens a TOML file of your choice; its origin
 and version are not verified. It can be a saved configuration that previously
 worked, but is not automatically a backup or the original example. Use either

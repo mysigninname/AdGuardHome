@@ -1,11 +1,15 @@
 #include "downloadextraction.h"
+#include "configdraftio.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
+#include <memory>
 #include <unistd.h>
 
 QString dnscryptDownloadsDirectory()
@@ -75,6 +79,51 @@ void DownloadExtraction::finish(bool success)
         && m_output.rename(destination);
     if (success)
         m_output.setAutoRemove(false);
-    emit finished(success, success ? destination : QString());
-    deleteLater();
+    saveSample(success);
+}
+
+void DownloadExtraction::saveSample(bool executableSaved)
+{
+    auto *process = new QProcess(this);
+    auto *timer = new QTimer(process);
+    timer->setSingleShot(true);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    auto output = std::make_shared<QByteArray>();
+    auto completed = std::make_shared<bool>(false);
+    const auto finishSample = [this, process, output, completed, executableSaved](bool success) {
+        if (*completed)
+            return;
+        *completed = true;
+        const QJsonObject result = QJsonDocument::fromJson(*output).object();
+        const QJsonValue sample = result.value(QStringLiteral("sample"));
+        const QString path = QDir(m_directory).filePath(QStringLiteral("example-dnscrypt-proxy.toml"));
+        const bool saved = success && result.value(QStringLiteral("ok")).toBool() && sample.isString()
+            && ConfigDraftIO::writeNew(path, sample.toString()) == ConfigDraftIO::Result::Ok
+            && QFile::setPermissions(path, QFile::ReadOwner);
+        emit finished(executableSaved,
+                      executableSaved ? QDir(m_directory).filePath(QStringLiteral("dnscrypt-proxy")) : QString(),
+                      saved);
+        process->deleteLater();
+        deleteLater();
+    };
+    connect(timer, &QTimer::timeout, process, &QProcess::kill);
+    connect(process, &QProcess::readyReadStandardOutput, this, [process, output] {
+        output->append(process->readAllStandardOutput());
+        if (output->size() > 8 * 1024 * 1024)
+            process->kill();
+    });
+    connect(process, &QProcess::errorOccurred, this, [finishSample](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finishSample(false);
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [process, output, finishSample](int code, QProcess::ExitStatus status) {
+        output->append(process->readAllStandardOutput());
+        finishSample(status == QProcess::NormalExit && code == 0 && output->size() <= 8 * 1024 * 1024);
+    });
+    process->start(QDir(QCoreApplication::applicationDirPath())
+                       .filePath(QStringLiteral("dns-archive-inspector")),
+                   {QStringLiteral("dnscrypt-sample"), m_archive, m_digest});
+    timer->start(120000);
 }

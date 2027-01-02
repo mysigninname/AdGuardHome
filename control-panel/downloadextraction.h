@@ -19,10 +19,11 @@ public:
     void start();
 
 signals:
-    void finished(bool success, const QString &path);
+    void finished(bool success, const QString &path, bool sampleSaved);
 
 private:
     void finish(bool success);
+    void saveSample(bool executableSaved);
 
     QString m_archive;
     QString m_digest;

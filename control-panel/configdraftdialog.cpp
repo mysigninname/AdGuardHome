@@ -4,6 +4,7 @@
 #include "configdraftio.h"
 #include "configsettings.h"
 #include "dnscryptlisteners.h"
+#include "downloadextraction.h"
 #include "portcheck.h"
 
 #include <QCloseEvent>
@@ -15,6 +16,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QKeySequence>
 #include <QLabel>
 #include <QJsonDocument>
@@ -112,7 +114,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
                 "you saved when it was working. It is not automatically a backup or the original "
                 "example; the panel does not verify its version, origin or whether it worked.\n\n"
                 "Compare with release example opens the unedited example from the linked release "
-                "archive, or asks you to choose an archive. The archive is not changed. Choose "
+                "archive, or asks you to choose a downloaded release or another archive. "
+                "The archive is not changed. Choose "
                 "the release you intend to run and check its authenticity; a chosen archive is "
                 "not automatically linked to the draft for validation.\n\n"
                 "Compare setting names reports active names and TOML types, not values or "
@@ -771,8 +774,37 @@ void ConfigDraftDialog::openArchiveReference()
     QString path = m_archivePath;
     QString digest = m_archiveDigest;
     if (path.isEmpty()) {
-        path = QFileDialog::getOpenFileName(this, tr("Choose a dnscrypt-proxy release archive"), {},
-                                            tr("Tar archives (*.tar.gz *.tgz *.tar);;All files (*)"));
+        QStringList paths;
+        const QFileInfo root(dnscryptDownloadsDirectory());
+        if (root.isDir() && !root.isSymLink()) {
+            const auto folders = QDir(root.filePath()).entryInfoList(
+                {QStringLiteral("dnscrypt-proxy-linux_*.tar.gz-*")},
+                QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
+            for (const QFileInfo &folder : folders) {
+                const auto archives = QDir(folder.filePath()).entryInfoList(
+                    {QStringLiteral("dnscrypt-proxy-linux_*.tar.gz")},
+                    QDir::Files | QDir::Readable | QDir::NoSymLinks, QDir::Name);
+                for (const QFileInfo &archive : archives)
+                    paths.append(archive.absoluteFilePath());
+            }
+        }
+        if (!paths.isEmpty()) {
+            QStringList choices = paths;
+            choices.append(tr("Browse for another archive…"));
+            bool accepted = false;
+            const QString selected = QInputDialog::getItem(
+                this, tr("Choose release example"),
+                tr("Choose the release matching your draft:"), choices, 0, false, &accepted);
+            if (!accepted)
+                return;
+            const int index = choices.indexOf(selected);
+            if (index >= 0 && index < paths.size())
+                path = paths.at(index);
+        }
+        if (path.isEmpty())
+            path = QFileDialog::getOpenFileName(this, tr("Choose a dnscrypt-proxy release archive"),
+                                                dnscryptDownloadsDirectory(),
+                                                tr("Tar archives (*.tar.gz *.tgz *.tar);;All files (*)"));
         if (path.isEmpty())
             return;
     }
