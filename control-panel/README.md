@@ -185,9 +185,10 @@ have not changed. The required cache files and their `.minisig2` signatures
 must already exist in `/opt/dnscrypt-proxy`, be root-owned, world-readable,
 and not group- or world-writable; symlinks, hard links and access ACLs are
 rejected. Missing or unsupported inputs fail the check.
-Checks do not reserve ports or identify every possible listener. The helper
-cannot yet ensure that validated inputs remain unchanged through installation
-and service startup, so installation remains blocked.
+The helper rechecks these inputs, the installed executable and service definition,
+and recognized ports before enabling and starting the service. Checks do not
+reserve ports or serialize changes made by administrators or other tools, so a
+change can still occur after the final check.
 
 ## Reviewing optional local integration
 
@@ -266,8 +267,9 @@ type against the host; matching these does not guarantee runtime compatibility.
 The snapshot requires temporary disk space under `/tmp`. The helper finds exactly
 one executable in the tar/tar.gz and writes
 only that executable to `/opt/AdGuardHome` or `/opt/dnscrypt-proxy`. It creates
-a fixed systemd, SysVinit, or OpenRC service definition and enables and starts
-the service. It refuses to install if the target executable, a previous
+a fixed service definition and enables and starts the service. AdGuard Home
+supports systemd, SysVinit, and OpenRC; dnscrypt-proxy installation currently
+supports systemd only. It refuses to install if the target executable, a previous
 control-panel executable backup, or a same-named init script or common systemd
 unit already exists. The executable and service definition are published
 without replacing existing files. Updates and reinstalls are therefore blocked
@@ -275,11 +277,10 @@ until ownership-aware updates and rollback are implemented. An unsuccessful
 installation can still leave files or service state behind and require manual
 recovery; configuration directories and existing configuration files are not
 overwritten by the installer itself.
-After a successful install and start, the helper records the selected init
-system and hashes of the executable and service definition in a root-owned
-file. If it cannot verify and save this record, it reports an incomplete
-installation even though the service may already have started. Such an
-installation requires manual review and recovery.
+The helper records the selected init system and hashes of the executable and
+service definition in a root-owned file. For dnscrypt-proxy it records these
+before enabling the service; for AdGuard Home it records them after starting.
+An error can still leave files or a running service requiring manual review.
 
 Privileged install, uninstall, start, stop, and restart requests share an
 exclusive lock at `/run/dns-control-panel.lock`; a concurrent request is
@@ -305,19 +306,23 @@ no files are extracted into the system. Review and edit the sample, then choose
 **Prepare initial system configuration** and
 authorize its creation. This never overwrites an existing configuration and
 does not install or start the service. Review all settings, including plaintext
-bootstrap, fallback and listen ports, before confirming. The editor does not
-validate the configuration or check the sample's origin or version. The
-preflight does not validate the configuration, identify ownership
-of existing services, verify the active init system, ensure sufficient disk
-space, or guarantee ports are available. It is not a safety guarantee.
+bootstrap, fallback and listen ports, before confirming. The sample's
+authenticity depends on the archive's signature verification result.
+For dnscrypt-proxy, the helper performs the release-bound checks described above.
+It cannot identify ownership of existing services, verify the active init
+system, ensure sufficient disk space, or guarantee ports remain available.
 It does not detect service aliases, alternate unit directories, differently
 named services, or a running server without one of the checked files.
 
-**dnscrypt-proxy installation is currently blocked.** The helper refuses it
-before writing installed files because it cannot yet bind validated inputs
-through installation and startup, or account for all external dependencies.
-A successful preflight or manual draft check does not bypass this restriction.
-AdGuard Home installation is unaffected.
+The panel does not currently download or install the resolver cache files.
+Obtain the matching release's signed resolver lists and signatures separately
+and place them in `/opt/dnscrypt-proxy` with the permissions described above
+before installing. A missing cache, an unsupported configuration setting, a
+failed offline check, or unavailable sandbox support blocks installation.
+If inputs change after files are written but before startup, the helper attempts
+to remove its own executable, service definition and ownership record; a cleanup
+error requires manual recovery. Applying and restoring an existing system
+configuration is not implemented.
 
 The GUI requires confirmation and explains the destination, init system,
 service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system

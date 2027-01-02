@@ -201,11 +201,10 @@ void ArchiveCard::install()
 {
     if (!m_canInstall || m_selectedPath.isEmpty())
         return;
-    if (m_service == ServiceId::DnscryptProxy) {
-        QMessageBox::warning(this, tr("dnscrypt-proxy installation unavailable"),
-                             tr("Installation is blocked because validated inputs cannot yet be "
-                                "bound safely through installation and startup. "
-                                "A manual draft check does not authorize installation."));
+    if (m_service == ServiceId::DnscryptProxy && m_backend.init != InitSystem::Systemd
+        && m_backend.init != InitSystem::Unknown) {
+        QMessageBox::warning(this, tr("Service manager not supported"),
+                             tr("dnscrypt-proxy installation currently supports systemd only."));
         return;
     }
     if (m_backend.init == InitSystem::Unknown) {
@@ -255,7 +254,9 @@ void ArchiveCard::install()
                            "A conflicting service must be resolved before DNS setup.\n\n"
                            "After authorization, the helper checks required service-manager tools "
                            "and directory permissions. dnscrypt-proxy also requires an existing "
-                           "root-owned configuration at /opt/dnscrypt-proxy/dnscrypt-proxy.toml. "
+                           "root-owned configuration and its public resolver caches and signatures "
+                           "under /opt/dnscrypt-proxy. The helper validates snapshots with the selected "
+                           "release executable and rejects unsupported settings. "
                            "Installation refuses existing executable, backup, or common service "
                            "definition paths; updates and reinstallations are not supported yet. "
                            "Update an installed AdGuard Home using AdGuard Home itself. "
@@ -327,13 +328,10 @@ void ArchiveCard::install()
                                  "before making changes; if AdGuard Home uses port 53, keep it there "
                                  "and choose a different dnscrypt-proxy port, then update the integration "
                                  "upstream to match. Do not stop a service without checking its role."));
-        } else if (status == QProcess::NormalExit && code == 88) {
-            m_report->setText(tr("Installation stopped before changing system files: validated inputs "
-                                 "cannot yet be bound safely through installation and startup."));
         } else if (status == QProcess::NormalExit && code == 89) {
             m_report->setText(tr("Installation stopped before changing system files: the configuration "
-                                 "contains settings or value types not demonstrated by the selected "
-                                 "release's active sample, or could not be read."));
+                                 "could not be read, contains settings not demonstrated by the selected "
+                                 "sample, or uses settings and external files not supported by this installer."));
         } else if (status == QProcess::NormalExit && code == 90) {
             m_report->setText(tr("Installation stopped: required resolver caches or signatures are missing "
                                  "or cannot be safely read. Nothing was installed."));
@@ -341,8 +339,14 @@ void ArchiveCard::install()
             m_report->setText(tr("Installation stopped: the release could not check this configuration "
                                  "in isolation. Check the configuration, resolver caches, and sandbox support."));
         } else if (status == QProcess::NormalExit && code == 92) {
-            m_report->setText(tr("Installation stopped: the configuration or its resolver caches changed "
-                                 "during validation. Review them before retrying."));
+            m_report->setText(tr("Installation stopped: the configuration, resolver caches, or "
+                                 "installed files changed during validation. Review them before retrying."));
+        } else if (status == QProcess::NormalExit && code == 93) {
+            m_report->setText(tr("Installation stopped, but cleanup could not be completed safely. "
+                                 "Review the executable, service definition, and ownership record "
+                                 "with an administrator before retrying."));
+        } else if (status == QProcess::NormalExit && code == 94) {
+            m_report->setText(tr("dnscrypt-proxy installation currently supports systemd only."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_report->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

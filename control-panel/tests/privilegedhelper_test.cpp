@@ -67,26 +67,67 @@ void PrivilegedHelperTest::installReleaseValidation()
         QCryptographicHash::hash(archive.readAll(), QCryptographicHash::Sha256).toHex());
     const QString helper = QDir(QCoreApplication::applicationDirPath())
                                .filePath(QStringLiteral("dns-control-helper"));
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    QFile manager(fixture.filePath(QStringLiteral("systemctl")));
+    QVERIFY(manager.open(QIODevice::WriteOnly));
+    const QByteArray managerScript(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> /etc/manager.log\n"
+        "if [ \"$1\" = daemon-reload ] && [ -e /etc/change-config ]; then\n"
+        "  rm /etc/change-config\n"
+        "  printf '\\n# changed by administrator\\n' >> /opt/dnscrypt-proxy/dnscrypt-proxy.toml\n"
+        "fi\n"
+        "if [ \"$1\" = daemon-reload ] && [ -e /etc/change-executable ]; then\n"
+        "  rm /etc/change-executable\n"
+        "  printf tampered >> /opt/dnscrypt-proxy/dnscrypt-proxy\n"
+        "fi\n"
+        "exit 0\n");
+    QCOMPARE(manager.write(managerScript), qint64(managerScript.size()));
+    manager.close();
+    QVERIFY(manager.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                   | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther));
     const QString script = QStringLiteral(
         "set -e; mkdir -p /opt/dnscrypt-proxy /etc/systemd/system; "
         "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "set +e; \"$1\" install sysvinit dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 94; "
         "for n in public-resolvers.md public-resolvers.md.minisig2 relays.md relays.md.minisig2; "
         "do cp \"$5/$n\" \"/opt/dnscrypt-proxy/$n\"; chmod 644 \"/opt/dnscrypt-proxy/$n\"; done; "
-        "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
-        "code=$?; set -e; test \"$code\" -eq 88; "
-        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
         "rm /opt/dnscrypt-proxy/relays.md.minisig2; "
         "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
         "code=$?; set -e; test \"$code\" -eq 90; "
-        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy");
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "cp \"$5/relays.md.minisig2\" /opt/dnscrypt-proxy/relays.md.minisig2; "
+        "chmod 644 /opt/dnscrypt-proxy/relays.md.minisig2; touch /etc/change-executable; "
+        "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 93; "
+        "test -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "test -e /etc/systemd/system/dnscrypt-proxy.service; "
+        "if grep -q '^enable ' /etc/manager.log; then exit 1; fi; "
+        "rm /opt/dnscrypt-proxy/dnscrypt-proxy /opt/dnscrypt-proxy/.dns-control-panel-owner "
+        "/etc/systemd/system/dnscrypt-proxy.service; touch /etc/change-config; "
+        "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 92; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "test ! -e /etc/systemd/system/dnscrypt-proxy.service; "
+        "if grep -q '^enable ' /etc/manager.log; then exit 1; fi; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "\"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
+        "test -f /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test -f /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "test -f /etc/systemd/system/dnscrypt-proxy.service; "
+        "grep -q '^enable --now dnscrypt-proxy.service$' /etc/manager.log");
     QStringList args = namespaces;
     args << QStringLiteral("--tmpfs") << QStringLiteral("/opt")
          << QStringLiteral("--tmpfs") << QStringLiteral("/run")
+         << QStringLiteral("--ro-bind") << manager.fileName() << QStringLiteral("/usr/bin/systemctl")
          << QStringLiteral("--tmpfs") << QStringLiteral("/tmp")
          << QStringLiteral("--tmpfs") << QStringLiteral("/etc")
          << QStringLiteral("--ro-bind") << QStringLiteral("/etc/passwd") << QStringLiteral("/etc/passwd")
          << QStringLiteral("--ro-bind") << QStringLiteral("/etc/group") << QStringLiteral("/etc/group")
-         << QStringLiteral("--ro-bind") << QStringLiteral("/bin/true") << QStringLiteral("/usr/bin/systemctl")
          << QStringLiteral("--") << QStringLiteral("/bin/sh") << QStringLiteral("-c") << script
          << QStringLiteral("sh") << helper << archivePath << digest << samplePath << cacheDirectory;
     QProcess process;

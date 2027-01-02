@@ -582,11 +582,10 @@ void ReleaseCard::update()
 {
     if (!m_downloadReady || m_tempArchive.isEmpty())
         return;
-    if (m_dnscrypt) {
-        QMessageBox::warning(this, tr("dnscrypt-proxy installation unavailable"),
-                             tr("Installation is blocked because validated inputs cannot yet be "
-                                "bound safely through installation and startup. "
-                                "A manual draft check does not authorize installation."));
+    if (m_dnscrypt && m_backend.init != InitSystem::Systemd
+        && m_backend.init != InitSystem::Unknown) {
+        QMessageBox::warning(this, tr("Service manager not supported"),
+                             tr("dnscrypt-proxy installation currently supports systemd only."));
         return;
     }
     if (m_backend.init == InitSystem::Unknown) {
@@ -612,7 +611,9 @@ void ReleaseCard::update()
                            "creates /opt if it is missing. It "
                            "checks selected prerequisites, but cannot detect every existing installation "
                            "or guarantee port availability. dnscrypt-proxy "
-                           "requires an existing root-owned configuration. "
+                           "requires an existing root-owned configuration and public resolver caches "
+                           "and signatures in /opt/dnscrypt-proxy. The helper validates snapshots "
+                           "with the selected release executable and rejects unsupported settings. "
                            "No system DNS or firewall settings are changed.")
                             .arg(m_latestVersion,
                                  m_dnscrypt ? QStringLiteral("dnscrypt-proxy")
@@ -666,13 +667,17 @@ void ReleaseCard::update()
                                  "This preview cannot safely update or take over an existing installation. "
                                  "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
-        } else if (status == QProcess::NormalExit && code == 88) {
-            m_result->setText(tr("Installation stopped before changing system files: validated inputs "
-                                 "cannot yet be bound safely through installation and startup."));
+        } else if (status == QProcess::NormalExit && code == 86) {
+            m_result->setText(tr("Installation stopped: the configuration or its listen ports could not "
+                                 "be checked. Review the TOML and use numeric local IP addresses."));
+        } else if (status == QProcess::NormalExit && code == 87) {
+            m_result->setText(tr("Installation stopped: a configured listen port is already in use. "
+                                 "Identify the owning service before choosing another port; do not "
+                                 "stop a service without checking its role."));
         } else if (status == QProcess::NormalExit && code == 89) {
             m_result->setText(tr("Installation stopped before changing system files: the configuration "
-                                 "contains settings or value types not demonstrated by the selected "
-                                 "release's active sample, or could not be read."));
+                                 "could not be read, contains settings not demonstrated by the selected "
+                                 "sample, or uses settings and external files not supported by this installer."));
         } else if (status == QProcess::NormalExit && code == 90) {
             m_result->setText(tr("Installation stopped: required resolver caches or signatures are missing "
                                  "or cannot be safely read. Nothing was installed."));
@@ -680,8 +685,14 @@ void ReleaseCard::update()
             m_result->setText(tr("Installation stopped: the release could not check this configuration "
                                  "in isolation. Check the configuration, resolver caches, and sandbox support."));
         } else if (status == QProcess::NormalExit && code == 92) {
-            m_result->setText(tr("Installation stopped: the configuration or its resolver caches changed "
-                                 "during validation. Review them before retrying."));
+            m_result->setText(tr("Installation stopped: the configuration, resolver caches, or "
+                                 "installed files changed during validation. Review them before retrying."));
+        } else if (status == QProcess::NormalExit && code == 93) {
+            m_result->setText(tr("Installation stopped, but cleanup could not be completed safely. "
+                                 "Review the executable, service definition, and ownership record "
+                                 "with an administrator before retrying."));
+        } else if (status == QProcess::NormalExit && code == 94) {
+            m_result->setText(tr("dnscrypt-proxy installation currently supports systemd only."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

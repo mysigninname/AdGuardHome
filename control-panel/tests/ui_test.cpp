@@ -1104,17 +1104,30 @@ void UiTest::archiveInspection()
             dnsInstall = button;
     }
     QVERIFY(dnsInstall && dnsInstall->isEnabled());
-    QString blocked;
-    QTimer::singleShot(0, [&blocked] {
+    QString dnsConfirmation;
+    QTimer::singleShot(0, [&dnsConfirmation] {
         auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         if (dialog) {
-            blocked = dialog->text();
+            dnsConfirmation = dialog->text();
+            dialog->reject();
+        }
+    });
+    dnsInstall->click();
+    QVERIFY(dnsConfirmation.contains(QStringLiteral("validates snapshots")));
+    QVERIFY(dnsConfirmation.contains(QStringLiteral("resolver caches")));
+    backend.init = InitSystem::SysVinit;
+    dnscrypt.setBackend(backend);
+    QString unsupportedManager;
+    QTimer::singleShot(0, [&unsupportedManager] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (dialog) {
+            unsupportedManager = dialog->text();
             dialog->accept();
         }
     });
     dnsInstall->click();
-    QVERIFY(blocked.contains(QStringLiteral("Installation is blocked")));
-    QVERIFY(blocked.contains(QStringLiteral("manual draft check")));
+    QVERIFY(unsupportedManager.contains(QStringLiteral("systemd only")));
+    backend.init = InitSystem::Systemd;
     card.setBackend(backend);
     QPushButton *install = nullptr;
     for (auto *button : card.findChildren<QPushButton *>()) {
