@@ -23,8 +23,10 @@
 #include <QSysInfo>
 
 #include "archiveinspect.h"
+#include "configcompatibility.h"
 #include "dnscryptlisteners.h"
 #include "portcheck.h"
+#include "signatureverify.h"
 
 namespace {
 const char *adguardName = "AdGuardHome";
@@ -518,7 +520,7 @@ int checkDnscryptListeners()
 }
 
 bool extractExecutable(const char *archivePath, const char *expectedDigest, const char *name,
-                       std::vector<unsigned char> &output)
+                       std::vector<unsigned char> &output, QString *sample = nullptr)
 {
     QFile snapshot;
     if (!snapshotArchive(archivePath, expectedDigest, snapshot))
@@ -529,7 +531,8 @@ bool extractExecutable(const char *archivePath, const char *expectedDigest, cons
         inspectArchiveFile(snapshot, service, QSysInfo::currentCpuArchitecture());
     if (!inspection.ok || !inspection.cpuTypeMatches
         || inspection.sha256.toLatin1() != QByteArray(expectedDigest)
-        || ::lseek(snapshot.handle(), 0, SEEK_SET) < 0)
+        || (sample && !readDnscryptSampleFile(snapshot, *sample))
+        || !snapshot.seek(0))
         return false;
     const int fd = snapshot.handle();
 
@@ -983,7 +986,8 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
                     QByteArray &executableDigest, QByteArray &definitionDigest)
 {
     std::vector<unsigned char> executable;
-    if (!extractExecutable(archivePath, digest, dnscryptName, executable))
+    QString sample;
+    if (!extractExecutable(archivePath, digest, dnscryptName, executable, &sample))
         return 65;
     const int prerequisites = installPrerequisites(init, dnscryptName);
     if (prerequisites != 0)
@@ -991,6 +995,10 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
     const int listenerStatus = checkDnscryptListeners();
     if (listenerStatus != 0)
         return listenerStatus;
+    QByteArray configuration;
+    if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, configuration)
+        || !ConfigCompatibility::matchesSample(configuration, sample.toUtf8()))
+        return 89;
     // Fail closed until isolated validation binds this configuration to this executable.
     constexpr bool versionMatchedValidationAvailable = false;
     if (!versionMatchedValidationAvailable)

@@ -220,8 +220,13 @@ bool snapshotInspectedArchive(const QString &path, const QString &expectedSha256
 bool readDnscryptSample(const QString &archivePath, const QString &expectedSha256, QString &sample)
 {
     QTemporaryFile snapshot;
-    if (!snapshotInspectedArchive(archivePath, expectedSha256, snapshot)
-        || !snapshot.seek(0))
+    return snapshotInspectedArchive(archivePath, expectedSha256, snapshot)
+        && readDnscryptSampleFile(snapshot, sample);
+}
+
+bool readDnscryptSampleFile(QFile &snapshot, QString &sample)
+{
+    if (!snapshot.seek(0))
         return false;
     using ArchivePtr = std::unique_ptr<struct archive, decltype(&archive_read_free)>;
     ArchivePtr reader(archive_read_new(), &archive_read_free);

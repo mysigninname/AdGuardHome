@@ -173,6 +173,10 @@ and enabled monitoring UI listener against local TCP/UDP ports. It reports
 conflicts and uncertain results without claiming which service owns a port.
 Before installing dnscrypt-proxy, the privileged helper repeats these checks
 against the system configuration and refuses conflicts or uncheckable listeners.
+It also rejects configuration shapes not demonstrated by the active settings in
+the inspected archive's sample. This conservative comparison can reject valid
+settings that appear only in comments or in empty example arrays; it is not
+proof that a setting or its value is valid.
 Checks do not reserve ports, identify every possible listener, or validate the
 configuration against the selected release. Ports and configuration may change
 after a check. Version-matched installation validation is not implemented.

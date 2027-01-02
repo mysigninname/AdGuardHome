@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QScopeGuard>
 #include <QtTest>
 
@@ -50,6 +51,11 @@ void SignatureVerifyTest::archiveSample()
     QVERIFY(TestArchive::make(path, {{name, text}}));
     QString sample;
     QVERIFY(readDnscryptSample(path, archiveSha256(path), sample));
+    QCOMPARE(sample, QString::fromUtf8(text));
+    QTemporaryFile snapshot;
+    QVERIFY(snapshotInspectedArchive(path, archiveSha256(path), snapshot));
+    QVERIFY(TestArchive::make(path, {{name, QByteArray("changed = true\n")}}));
+    QVERIFY(readDnscryptSampleFile(snapshot, sample));
     QCOMPARE(sample, QString::fromUtf8(text));
     QVERIFY(!readDnscryptSample(path, QString(64, QLatin1Char('0')), sample));
     QVERIFY(TestArchive::make(path, {{name, text}, {name, text}}));

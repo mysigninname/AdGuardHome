@@ -285,7 +285,10 @@ void PrivilegedHelperTest::installPreflight()
     const QString adguardArchive = directory.filePath(QStringLiteral("adguard.tar.gz"));
     const QString dnscryptArchive = directory.filePath(QStringLiteral("dnscrypt.tar.gz"));
     QVERIFY(TestArchive::make(adguardArchive, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
-    QVERIFY(TestArchive::make(dnscryptArchive, {{"linux-x86_64/dnscrypt-proxy", TestArchive::elf()}}));
+    QVERIFY(TestArchive::make(dnscryptArchive, {
+        {"linux-x86_64/dnscrypt-proxy", TestArchive::elf()},
+        {"linux-x86_64/example-dnscrypt-proxy.toml", "listen_addresses = ['127.0.0.1:5353']\n"}
+    }));
     const auto digestFile = [](const QString &path) {
         QFile input(path);
         if (!input.open(QIODevice::ReadOnly))
@@ -364,10 +367,31 @@ void PrivilegedHelperTest::installPreflight()
                         QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 87);
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     ::close(fd);
+    QVERIFY(config.open(QIODevice::Append));
+    QCOMPARE(config.write("unknown_setting = true\n"), qint64(23));
+    config.close();
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 89);
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(config.write(contents), qint64(contents.size()));
+    config.close();
     QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
                         QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 88);
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/.dns-control-panel-owner")));
+    const QString missingSample = directory.filePath(QStringLiteral("missing-sample.tar.gz"));
+    QVERIFY(TestArchive::make(missingSample, {{"linux-x86_64/dnscrypt-proxy", TestArchive::elf()}}));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/missing-sample.tar.gz"), digestFile(missingSample)), 65);
+    const QString duplicateSample = directory.filePath(QStringLiteral("duplicate-sample.tar.gz"));
+    QVERIFY(TestArchive::make(duplicateSample, {
+        {"linux-x86_64/dnscrypt-proxy", TestArchive::elf()},
+        {"one/example-dnscrypt-proxy.toml", "listen_addresses = ['127.0.0.1:5353']\n"},
+        {"two/example-dnscrypt-proxy.toml", "listen_addresses = ['127.0.0.1:5353']\n"}
+    }));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/duplicate-sample.tar.gz"), digestFile(duplicateSample)), 65);
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     QVERIFY(config.open(QIODevice::ReadOnly));
     QCOMPARE(config.readAll(), contents);
     config.close();
@@ -521,7 +545,10 @@ void PrivilegedHelperTest::ownedUninstall()
     const QString adguard = directory.filePath(QStringLiteral("adguard.tar.gz"));
     const QString dnscrypt = directory.filePath(QStringLiteral("dnscrypt.tar.gz"));
     QVERIFY(TestArchive::make(adguard, {{"AdGuardHome/AdGuardHome", TestArchive::elf()}}));
-    QVERIFY(TestArchive::make(dnscrypt, {{"linux-x86_64/dnscrypt-proxy", TestArchive::elf()}}));
+    QVERIFY(TestArchive::make(dnscrypt, {
+        {"linux-x86_64/dnscrypt-proxy", TestArchive::elf()},
+        {"linux-x86_64/example-dnscrypt-proxy.toml", "listen_addresses = ['127.0.0.1:5353']\n"}
+    }));
     const auto digestFile = [](const QString &path) {
         QFile input(path);
         if (!input.open(QIODevice::ReadOnly))

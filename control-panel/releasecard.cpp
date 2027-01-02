@@ -670,6 +670,10 @@ void ReleaseCard::update()
             m_result->setText(tr("Installation stopped before changing system files: validation "
                                  "against the exact release executable and system configuration "
                                  "is not yet available."));
+        } else if (status == QProcess::NormalExit && code == 89) {
+            m_result->setText(tr("Installation stopped before changing system files: the configuration "
+                                 "contains settings or value types not demonstrated by the selected "
+                                 "release's active sample, or could not be read."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

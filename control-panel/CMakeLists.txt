@@ -71,7 +71,9 @@ target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArc
 
 add_executable(dns-config-sandbox configcheck_sandbox.cpp configcheckfilter.cpp configcheckfilter.h)
 
-add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h configcheckfilter.cpp configcheckfilter.h)
+add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h
+    signatureverify.cpp signatureverify.h trustedkeys.qrc configcompatibility.cpp configcompatibility.h
+    portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h configcheckfilter.cpp configcheckfilter.h)
 target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB tomlplusplus::tomlplusplus)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
 install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
