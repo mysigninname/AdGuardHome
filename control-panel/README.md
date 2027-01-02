@@ -388,6 +388,16 @@ as the original configuration.
 
 ## Verified online downloads
 
+The dnscrypt-proxy release card also offers **Review project changelog**. On
+request it fetches the complete upstream `ChangeLog` from the master branch
+and compares its text with the last snapshot explicitly marked reviewed on
+this account. Both snapshots remain available side by side for manual review;
+any textual change is reported, not automatically classified. The upstream
+file may contain unreleased changes or omit history and is not tied to a
+selected archive. It cannot prove configuration compatibility. Failed,
+redirected, invalid, or oversized responses do not replace the reviewed
+snapshot.
+
 The release cards can download the recognized Linux architecture asset from
 the project's latest stable GitHub release after an explicit online check.
 The asset URL must use an approved GitHub host. Downloads are limited to 1 GiB

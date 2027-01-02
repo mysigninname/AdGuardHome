@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "archivecard.h"
 #include "archivefixture.h"
+#include "changelogdialog.h"
 #include "configcheckcard.h"
 #include "configdraftdialog.h"
 #include "configsettings.h"
@@ -103,13 +104,13 @@ public slots:
 class FixtureReply : public QNetworkReply
 {
 public:
-    FixtureReply(const QNetworkRequest &request, QByteArray body, QObject *parent)
+    FixtureReply(const QNetworkRequest &request, QByteArray body, QObject *parent, int status = 200)
         : QNetworkReply(parent), m_body(std::move(body))
     {
         setRequest(request);
         setUrl(request.url());
         setOperation(QNetworkAccessManager::GetOperation);
-        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, 200);
+        setAttribute(QNetworkRequest::HttpStatusCodeAttribute, status);
         open(QIODevice::ReadOnly | QIODevice::Unbuffered);
         QTimer::singleShot(0, this, [this] {
             emit readyRead();
@@ -139,6 +140,23 @@ protected:
 private:
     QByteArray m_body;
     qint64 m_position = 0;
+};
+
+class ChangelogNetwork : public QNetworkAccessManager
+{
+public:
+    QByteArray body;
+    int status = 200;
+    int requests = 0;
+    QNetworkRequest lastRequest;
+
+protected:
+    QNetworkReply *createRequest(Operation, const QNetworkRequest &request, QIODevice *) override
+    {
+        ++requests;
+        lastRequest = request;
+        return new FixtureReply(request, body, this, status);
+    }
 };
 
 class FixtureNetwork : public QNetworkAccessManager
@@ -229,6 +247,7 @@ private slots:
     void authorizedPortRecheck();
     void authorizedPortDiagnostics();
     void releaseChecks();
+    void changelogReview();
     void releaseArchitectureSelection();
     void dnscryptReleaseArchitecture();
     void releaseDownloadConfirmation();
@@ -1442,6 +1461,110 @@ void UiTest::releaseChecks()
     button->click();
     QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("network error")), 7000);
     QVERIFY(!result->text().contains(url.toString()));
+}
+
+void UiTest::changelogReview()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString snapshotPath = directory.filePath(QStringLiteral("reviewed.txt"));
+    ChangelogNetwork network;
+    network.body = "# Version 1.0.0\n- Original\n";
+    ChangelogDialog dialog(&network, nullptr, snapshotPath);
+    QPlainTextEdit *current = nullptr;
+    QPlainTextEdit *reviewed = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *fetch = nullptr;
+    QPushButton *mark = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("Current upstream changelog"))
+            current = edit;
+        if (edit->accessibleName() == QStringLiteral("Last reviewed changelog"))
+            reviewed = edit;
+    }
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Changelog review status"))
+            status = label;
+    }
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Check changelog online"))
+            fetch = button;
+        if (button->text() == QStringLiteral("Mark current snapshot reviewed"))
+            mark = button;
+    }
+    QVERIFY(current && reviewed && status && fetch && mark);
+    QCOMPARE(network.requests, 0);
+    QVERIFY(!mark->isEnabled());
+    fetch->click();
+    QTRY_VERIFY(mark->isEnabled());
+    QCOMPARE(network.lastRequest.url(),
+             QUrl(QStringLiteral("https://raw.githubusercontent.com/DNSCrypt/dnscrypt-proxy/master/ChangeLog")));
+    QCOMPARE(network.lastRequest.attribute(QNetworkRequest::RedirectPolicyAttribute).toInt(),
+             int(QNetworkRequest::ManualRedirectPolicy));
+    QCOMPARE(current->toPlainText(), QString::fromUtf8(network.body));
+    QVERIFY(status->text().contains(QStringLiteral("No previous snapshot")));
+    mark->click();
+    QCOMPARE(reviewed->toPlainText(), current->toPlainText());
+    QFile snapshot(snapshotPath);
+    QVERIFY(snapshot.open(QIODevice::ReadOnly));
+    QCOMPARE(snapshot.readAll(), network.body);
+    snapshot.close();
+    {
+        ChangelogDialog reopened(&network, nullptr, snapshotPath);
+        bool found = false;
+        for (auto *edit : reopened.findChildren<QPlainTextEdit *>()) {
+            if (edit->accessibleName() == QStringLiteral("Last reviewed changelog")) {
+                QCOMPARE(edit->toPlainText(), QString::fromUtf8(network.body));
+                found = true;
+            }
+        }
+        QVERIFY(found);
+    }
+
+    network.body = "# Version 1.1.0\n- New\n# Version 1.0.0\n- Amended\n";
+    fetch->click();
+    QTRY_VERIFY(status->text().contains(QStringLiteral("changed since")));
+    QVERIFY(reviewed->toPlainText().contains(QStringLiteral("Original")));
+    QVERIFY(current->toPlainText().contains(QStringLiteral("Amended")));
+    QVERIFY(snapshot.open(QIODevice::ReadOnly));
+    QCOMPARE(snapshot.readAll(), QByteArray("# Version 1.0.0\n- Original\n"));
+    snapshot.close();
+    network.status = 302;
+    fetch->click();
+    QTRY_VERIFY(status->text().contains(QStringLiteral("could not be fetched")));
+    QVERIFY(!mark->isEnabled());
+    QVERIFY(reviewed->toPlainText().contains(QStringLiteral("Original")));
+    network.status = 200;
+    network.body = QByteArray(1024 * 1024 + 1, 'x');
+    fetch->click();
+    QTRY_VERIFY(status->text().contains(QStringLiteral("exceeds 1 MiB")));
+    QVERIFY(!mark->isEnabled());
+    network.body = QByteArray("\xff", 1);
+    fetch->click();
+    QTRY_VERIFY(status->text().contains(QStringLiteral("could not be fetched")));
+    QVERIFY(!mark->isEnabled());
+    network.body = "# Version 1.1.0\n- Updated\n";
+    ChangelogDialog unwritable(&network, nullptr, snapshotPath + QStringLiteral("/reviewed.txt"));
+    QPushButton *otherFetch = nullptr;
+    QPushButton *otherMark = nullptr;
+    QLabel *otherStatus = nullptr;
+    for (auto *button : unwritable.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Check changelog online"))
+            otherFetch = button;
+        if (button->text() == QStringLiteral("Mark current snapshot reviewed"))
+            otherMark = button;
+    }
+    for (auto *label : unwritable.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Changelog review status"))
+            otherStatus = label;
+    }
+    QVERIFY(otherFetch && otherMark && otherStatus);
+    otherFetch->click();
+    QTRY_VERIFY(otherMark->isEnabled());
+    otherMark->click();
+    QVERIFY(otherStatus->text().contains(QStringLiteral("Could not save")));
+    QVERIFY(snapshot.open(QIODevice::ReadOnly));
+    QCOMPARE(snapshot.readAll(), QByteArray("# Version 1.0.0\n- Original\n"));
 }
 
 void UiTest::releaseDownloadConfirmation()

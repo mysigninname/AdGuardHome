@@ -2,6 +2,7 @@
 #include "releaseasset.h"
 #include "signatureverify.h"
 #include "configdraftdialog.h"
+#include "changelogdialog.h"
 
 #include <QCoreApplication>
 #include <QDialog>
@@ -138,6 +139,12 @@ ReleaseCard::ReleaseCard(const QString &name, const QUrl &apiUrl, const QString 
         dialog.exec();
     });
     if (m_dnscrypt) {
+        auto *changelog = new QPushButton(tr("Review project changelog…"), this);
+        layout->addWidget(changelog);
+        connect(changelog, &QPushButton::clicked, this, [this] {
+            ChangelogDialog dialog(m_network, this);
+            dialog.exec();
+        });
         auto *prepare = new QPushButton(tr("Open configuration sample from download…"), this);
         layout->addWidget(prepare);
         connect(prepare, &QPushButton::clicked, this, [this] {

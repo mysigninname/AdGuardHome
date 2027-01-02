@@ -21,6 +21,8 @@ qt_add_executable(dns-control-panel
     integrationbackup.h
     archivecard.cpp
     archivecard.h
+    changelogdialog.cpp
+    changelogdialog.h
     configcheckcard.cpp
     configcheckcard.h
     configdraftdialog.cpp
@@ -168,6 +170,8 @@ if(BUILD_TESTING)
         integrationbackup.h
         archivecard.cpp
         archivecard.h
+        changelogdialog.cpp
+        changelogdialog.h
         configcheckcard.cpp
         configcheckcard.h
         configdraftdialog.cpp
