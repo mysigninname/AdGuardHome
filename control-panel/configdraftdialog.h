@@ -39,6 +39,7 @@ private:
     void setListenerTone(const char *tone);
     void prepareInitialConfig();
     void openReference();
+    void openArchiveReference();
     void findIn(QPlainTextEdit *editor);
 
     QPlainTextEdit *m_editor;
@@ -59,6 +60,8 @@ private:
     QPushButton *m_backup;
     QPushButton *m_apply;
     QPushButton *m_restore;
+    QPushButton *m_openReference;
+    QPushButton *m_archiveReference;
     QString m_referencePath;
     QString m_archivePath;
     QString m_archiveDigest;

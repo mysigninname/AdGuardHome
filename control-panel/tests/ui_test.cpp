@@ -266,6 +266,7 @@ private slots:
     void configurationDraftDiscard();
     void configurationDraftGuidance();
     void configurationReference();
+    void archiveReference();
     void settingsComparison();
     void openSystemConfiguration();
     void applyAndRestoreSystemConfiguration();
@@ -2564,6 +2565,97 @@ void UiTest::configurationReference()
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), sample);
     draft->document()->setModified(false);
+}
+
+void UiTest::archiveReference()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("dnscrypt-proxy-linux_x86_64-2.1.22.tar.gz"));
+    const QByteArray sample("# Original example\nlisten_addresses = ['127.0.0.1:53']\n");
+    QFile binary(QStringLiteral("/bin/true"));
+    QVERIFY(binary.open(QIODevice::ReadOnly));
+    QVERIFY(TestArchive::make(archive, {{"linux/dnscrypt-proxy", binary.readAll()},
+                                        {"linux/example-dnscrypt-proxy.toml", sample}}));
+    QFile file(archive);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
+    file.close();
+
+    ConfigDraftDialog dialog;
+    dialog.loadArchiveSample(archive, digest);
+    QPlainTextEdit *draft = nullptr;
+    QPlainTextEdit *reference = nullptr;
+    QLabel *status = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            draft = edit;
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy reference sample"))
+            reference = edit;
+    }
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Reference sample status"))
+            status = label;
+    }
+    auto *button = dialog.findChild<QPushButton *>(QStringLiteral("compareReleaseExample"));
+    QVERIFY(draft && reference && status && button);
+    QTRY_VERIFY_WITH_TIMEOUT(draft->isEnabled(), 7000);
+    draft->setPlainText(QStringLiteral("listen_addresses = ['127.0.0.1:5353']\n"));
+    draft->moveCursor(QTextCursor::End);
+    draft->insertPlainText(QStringLiteral("# unsaved\n"));
+    QVERIFY(draft->document()->isModified());
+    const QString edited = draft->toPlainText();
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 7000);
+    QCOMPARE(reference->toPlainText(), QString::fromUtf8(sample));
+    QVERIFY(reference->isReadOnly());
+    QVERIFY(reference->isEnabled());
+    QCOMPARE(draft->toPlainText(), edited);
+    QVERIFY(draft->document()->isModified());
+    QVERIFY(status->text().contains(archive));
+    QTest::keyClicks(reference, QStringLiteral("changed"));
+    QCOMPARE(reference->toPlainText(), QString::fromUtf8(sample));
+
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(file.write("changed"), qint64(7));
+    file.close();
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 7000);
+    QVERIFY(status->text().contains(QStringLiteral("Could not read")));
+    QCOMPARE(reference->toPlainText(), QString::fromUtf8(sample));
+    QCOMPARE(draft->toPlainText(), edited);
+
+    QVERIFY(binary.seek(0));
+    QVERIFY(TestArchive::make(archive, {{"linux/dnscrypt-proxy", binary.readAll()},
+                                        {"linux/example-dnscrypt-proxy.toml", sample}}));
+    ConfigDraftDialog unbound;
+    unbound.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&unbound));
+    QPlainTextEdit *unboundDraft = nullptr;
+    QPlainTextEdit *unboundReference = nullptr;
+    for (auto *edit : unbound.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            unboundDraft = edit;
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy reference sample"))
+            unboundReference = edit;
+    }
+    auto *choose = unbound.findChild<QPushButton *>(QStringLiteral("compareReleaseExample"));
+    QVERIFY(unboundDraft && unboundReference && choose);
+    unboundDraft->setEnabled(true);
+    unboundDraft->setPlainText(edited);
+    QTimer::singleShot(0, [&] {
+        auto *chooser = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+        QVERIFY(chooser);
+        chooser->selectFile(archive);
+        QMetaObject::invokeMethod(chooser, "accept");
+    });
+    choose->click();
+    QTRY_VERIFY_WITH_TIMEOUT(choose->isEnabled(), 10000);
+    QCOMPARE(unboundReference->toPlainText(), QString::fromUtf8(sample));
+    QCOMPARE(unboundDraft->toPlainText(), edited);
+    QVERIFY(unboundReference->isReadOnly());
+    unboundDraft->document()->setModified(false);
 }
 
 void UiTest::settingsComparison()

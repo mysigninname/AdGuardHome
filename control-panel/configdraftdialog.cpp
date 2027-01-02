@@ -26,6 +26,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QSplitter>
@@ -56,6 +57,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
       m_backup(new QPushButton(tr("Back up opened system configuration…"), this)),
       m_apply(new QPushButton(tr("Apply system configuration…"), this)),
       m_restore(new QPushButton(tr("Review and restore backup…"), this)),
+      m_openReference(new QPushButton(tr("Open reference sample…"), this)),
+      m_archiveReference(new QPushButton(tr("Compare with release example…"), this)),
       m_authorizationProgram(authorizationProgram.isEmpty()
                                  ? QStringLiteral("/usr/bin/pkexec") : authorizationProgram),
       m_privilegedHelper(privilegedHelper)
@@ -99,7 +102,9 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
                 "Descriptions other than Essentials come from comments in your file.\n"
                 "Raw TOML shows the whole file, including comments and disabled options.\n"
                 "Hover over a tab or button for a short description.\n"
-                "A reference sample is read-only; its version and origin are not checked.\n"
+                "The release example opens read-only beside your draft. Select the matching archive "
+                "if one is not already linked. Its authenticity must be checked separately.\n"
+                "A manually selected reference file's version and origin are not checked.\n"
                 "Line endings and Unicode paragraph separators are saved as LF."));
     addGuide(tr("Safety and privacy"),
              tr("Edits stay in a local draft. Saving a copy does not apply or validate it.\n"
@@ -112,11 +117,13 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     layout->addWidget(intro);
     auto *open = new QPushButton(tr("Open file…"), this);
     auto *openSystem = new QPushButton(tr("Open system configuration…"), this);
-    auto *openSample = new QPushButton(tr("Open reference sample…"), this);
+    m_archiveReference->setObjectName(QStringLiteral("compareReleaseExample"));
     open->setToolTip(configTip(tr("Edit a configuration file of your choice.")));
     openSystem->setToolTip(configTip(tr("Read the installed configuration into a draft. "
                                         "Requires authorization; changes nothing.")));
-    openSample->setToolTip(configTip(tr("Show a sample beside your draft for comparison.")));
+    m_openReference->setToolTip(configTip(tr("Show a chosen TOML file beside your draft.")));
+    m_archiveReference->setToolTip(configTip(tr("Show the example from the release archive "
+                                                "beside your draft without editing it.")));
     m_check->setToolTip(configTip(tr("Test the draft with the program from the selected archive.")));
     m_save->setToolTip(configTip(tr("Save the draft as a new file. Nothing is applied.")));
     m_prepare->setToolTip(configTip(tr("First installation: write the draft as the system "
@@ -137,7 +144,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     auto *openStep = addStep(tr("1. Open"));
     openStep->addWidget(open, 0, 0);
     openStep->addWidget(openSystem, 1, 0);
-    openStep->addWidget(openSample, 2, 0);
+    openStep->addWidget(m_openReference, 2, 0);
+    openStep->addWidget(m_archiveReference, 3, 0);
     auto *checkStep = addStep(tr("2. Check and save"));
     checkStep->addWidget(m_check, 0, 0);
     checkStep->addWidget(m_save, 1, 0);
@@ -220,7 +228,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     connect(m_backup, &QPushButton::clicked, this, &ConfigDraftDialog::backupSystemConfig);
     connect(m_apply, &QPushButton::clicked, this, &ConfigDraftDialog::applySystemConfig);
     connect(m_restore, &QPushButton::clicked, this, &ConfigDraftDialog::reviewSystemBackup);
-    connect(openSample, &QPushButton::clicked, this, &ConfigDraftDialog::openReference);
+    connect(m_openReference, &QPushButton::clicked, this, &ConfigDraftDialog::openReference);
+    connect(m_archiveReference, &QPushButton::clicked, this, &ConfigDraftDialog::openArchiveReference);
     connect(findDraft, &QPushButton::clicked, this, [this] { findIn(m_editor); });
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
     connect(compare, &QPushButton::clicked, this, [this] {
@@ -742,6 +751,116 @@ void ConfigDraftDialog::openReference()
     m_referencePane->show();
     m_referencePath = path;
     m_referenceStatus->setText(tr("Reference: %1 (version and origin not verified)").arg(path));
+}
+
+void ConfigDraftDialog::openArchiveReference()
+{
+    QString path = m_archivePath;
+    QString digest = m_archiveDigest;
+    if (path.isEmpty()) {
+        path = QFileDialog::getOpenFileName(this, tr("Choose a dnscrypt-proxy release archive"), {},
+                                            tr("Tar archives (*.tar.gz *.tgz *.tar);;All files (*)"));
+        if (path.isEmpty())
+            return;
+    }
+
+    struct ReferenceLoad {
+        QString path;
+        QString digest;
+        QString previousStatus;
+        QByteArray output;
+        bool inspecting;
+        bool tooMuchOutput = false;
+        bool finished = false;
+    };
+    auto state = std::make_shared<ReferenceLoad>();
+    state->path = path;
+    state->digest = digest;
+    state->previousStatus = m_referenceStatus->text();
+    state->inspecting = digest.isEmpty();
+    m_openReference->setEnabled(false);
+    m_archiveReference->setEnabled(false);
+    m_referencePane->show();
+    m_referenceStatus->setText(state->inspecting
+        ? tr("Inspecting the selected archive…") : tr("Reading the release example…"));
+
+    auto *process = new QProcess(this);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, process, &QProcess::kill);
+    const auto finish = [this, process, state](bool success, const QString &sample) {
+        if (state->finished)
+            return;
+        state->finished = true;
+        m_openReference->setEnabled(true);
+        m_archiveReference->setEnabled(true);
+        if (success) {
+            m_reference->setPlainText(sample);
+            m_reference->setEnabled(true);
+            m_referencePath = state->path;
+            m_referenceStatus->setText(tr("Read-only example from archive: %1\n"
+                "Check the archive's authenticity and whether its version matches your draft.")
+                                           .arg(state->path));
+        } else {
+            const QString error = tr("Could not read the release example. The archive may have "
+                                     "changed, be unreadable, or lack a valid sample.");
+            m_referenceStatus->setText(m_reference->isEnabled()
+                ? tr("%1\nStill showing: %2").arg(error, state->previousStatus) : error);
+        }
+        process->deleteLater();
+    };
+    connect(process, &QProcess::readyReadStandardOutput, this, [process, state] {
+        state->output.append(process->readAllStandardOutput());
+        if (state->output.size() > 8 * 1024 * 1024) {
+            state->tooMuchOutput = true;
+            process->kill();
+        }
+    });
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finish(false, {});
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, process, timeout, state, finish](int code, QProcess::ExitStatus status) {
+        state->output.append(process->readAllStandardOutput());
+        if (status != QProcess::NormalExit || code != 0 || state->tooMuchOutput
+            || state->output.size() > 8 * 1024 * 1024) {
+            finish(false, {});
+            return;
+        }
+        const QJsonObject result = QJsonDocument::fromJson(state->output).object();
+        if (!result.value(QStringLiteral("ok")).toBool()) {
+            finish(false, {});
+            return;
+        }
+        if (state->inspecting) {
+            const QString sha = result.value(QStringLiteral("sha256")).toString();
+            static const QRegularExpression validDigest(QStringLiteral("\\A[0-9a-f]{64}\\z"));
+            if (!validDigest.match(sha).hasMatch()) {
+                finish(false, {});
+                return;
+            }
+            state->digest = sha;
+            state->inspecting = false;
+            state->output.clear();
+            m_referenceStatus->setText(tr("Reading the release example…"));
+            process->start(QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-archive-inspector")),
+                           {QStringLiteral("dnscrypt-sample"), state->path, state->digest});
+            timeout->start(120000);
+            return;
+        }
+        const QJsonValue sample = result.value(QStringLiteral("sample"));
+        finish(sample.isString(), sample.toString());
+    });
+    process->start(QDir(QCoreApplication::applicationDirPath())
+                       .filePath(QStringLiteral("dns-archive-inspector")),
+                   state->inspecting
+                       ? QStringList{QStringLiteral("dnscrypt"), state->path}
+                       : QStringList{QStringLiteral("dnscrypt-sample"), state->path, state->digest});
+    timeout->start(120000);
 }
 
 void ConfigDraftDialog::findIn(QPlainTextEdit *editor)

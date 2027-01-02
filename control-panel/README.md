@@ -448,10 +448,15 @@ entries or comments. Values use TOML syntax and must retain their original
 type. Commented examples, values containing `#`, and unsupported entries must
 be edited in the Raw TOML view, so possible comments are not removed.
 The settings view reports TOML parsing errors, but is not version-aware and
-does not validate settings against a dnscrypt-proxy release. Select the appropriate official sample
-yourself and open it in the read-only reference pane alongside the draft. The
-panel does not verify the sample's origin or whether it matches the installed
-version. **Compare setting names** reports active TOML names and type differences
+does not validate settings against a dnscrypt-proxy release.
+**Compare with release example** displays the unedited example from the
+linked release archive in a read-only pane beside the draft. If no archive is
+linked, choose one; it is inspected before the example is read. This does not
+link the selected archive to the draft for validation or establish that its
+version matches. Check the archive's authenticity and version yourself.
+**Open reference sample** instead opens a TOML file of your choice; its origin
+and version are not verified. Both actions leave the draft unchanged.
+**Compare setting names** reports active TOML names and type differences
 without showing values. It cannot compare commented examples, array contents,
 setting semantics, or release history, and does not establish compatibility.
 Setting names themselves may be sensitive. Search either pane for a setting or resolver source; searches wrap,
