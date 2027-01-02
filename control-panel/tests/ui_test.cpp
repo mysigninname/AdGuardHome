@@ -2396,8 +2396,12 @@ void UiTest::openSystemConfiguration()
     QVERIFY(authorization.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
     QFile helper(directory.filePath(QStringLiteral("helper")));
     QVERIFY(helper.open(QIODevice::WriteOnly));
-    const QByteArray script("#!/bin/sh\n[ \"$1\" = read-dnscrypt-config ] || exit 1\n"
-                            "printf 'server_names = [\"private-value\"]\\n'\n");
+    const QByteArray systemContents("server_names = [\"private-value\"]\n");
+    const QByteArray digest = QCryptographicHash::hash(systemContents, QCryptographicHash::Sha256).toHex();
+    const QByteArray script = QByteArray("#!/bin/sh\ncase \"$1\" in\n"
+                            "read-dnscrypt-config) printf 'server_names = [\"private-value\"]\\n' ;;\n"
+                            "backup-dnscrypt-config) [ \"$2\" = ") + digest + " ] || exit 65 ;;\n"
+                            "*) exit 1 ;;\nesac\n";
     QCOMPARE(helper.write(script), qint64(script.size()));
     helper.close();
     QVERIFY(helper.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -2406,6 +2410,7 @@ void UiTest::openSystemConfiguration()
     QLabel *status = nullptr;
     QPushButton *open = nullptr;
     QPushButton *prepare = nullptr;
+    QPushButton *backup = nullptr;
     for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
         if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
             editor = edit;
@@ -2419,8 +2424,11 @@ void UiTest::openSystemConfiguration()
             open = button;
         if (button->text() == QStringLiteral("Prepare initial system configuration…"))
             prepare = button;
+        if (button->text() == QStringLiteral("Back up opened system configuration…"))
+            backup = button;
     }
-    QVERIFY(editor && status && open && prepare);
+    QVERIFY(editor && status && open && prepare && backup);
+    QVERIFY(!backup->isEnabled());
     auto authorize = [] {
         auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         QVERIFY(box);
@@ -2432,7 +2440,20 @@ void UiTest::openSystemConfiguration()
     QCOMPARE(editor->toPlainText(), QStringLiteral("server_names = [\"private-value\"]\n"));
     QVERIFY(editor->isEnabled());
     QVERIFY(!prepare->isEnabled());
+    QVERIFY(backup->isEnabled());
     QVERIFY(!editor->document()->isModified());
+    QTimer::singleShot(0, authorize);
+    backup->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("backup created")), 5000);
+    QVERIFY(backup->isEnabled());
+    QVERIFY(helper.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QByteArray stale("#!/bin/sh\nexit 65\n");
+    QCOMPARE(helper.write(stale), qint64(stale.size()));
+    helper.close();
+    QTimer::singleShot(0, authorize);
+    backup->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("changed since it was opened")), 5000);
+    QCOMPARE(editor->toPlainText(), QString::fromUtf8(systemContents));
 
     QVERIFY(helper.open(QIODevice::WriteOnly | QIODevice::Truncate));
     QCOMPARE(helper.write("#!/bin/sh\nexit 1\n"), qint64(17));

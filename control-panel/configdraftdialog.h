@@ -29,6 +29,7 @@ private:
     bool confirmDiscard();
     void openFile();
     void openSystemConfig();
+    void backupSystemConfig();
     void saveCopy();
     void checkDraft();
     void checkListeners();
@@ -51,9 +52,11 @@ private:
     QPushButton *m_save;
     QPushButton *m_prepare;
     QPushButton *m_check;
+    QPushButton *m_backup;
     QString m_referencePath;
     QString m_archivePath;
     QString m_archiveDigest;
+    QString m_systemDigest;
     QString m_authorizationProgram;
     QString m_privilegedHelper;
     bool m_loadingSample = false;
