@@ -2338,7 +2338,31 @@ void UiTest::configurationDraftGuidance()
     auto *menuBar = dialog.findChild<QMenuBar *>();
     QVERIFY(menuBar);
     QCOMPARE(menuBar->actions().size(), 1);
-    QCOMPARE(menuBar->actions().first()->menu()->actions().size(), 3);
+    const auto actions = menuBar->actions().first()->menu()->actions();
+    QCOMPARE(actions.size(), 4);
+    QAction *referenceHelp = nullptr;
+    for (auto *action : actions) {
+        if (action->text() == QStringLiteral("Reference samples"))
+            referenceHelp = action;
+    }
+    QVERIFY(referenceHelp);
+    QString guidance;
+    QTimer::singleShot(0, [&] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(box);
+        guidance = box->text();
+        box->accept();
+    });
+    referenceHelp->trigger();
+    QVERIFY(guidance.contains(QStringLiteral("saved when it was working")));
+    QVERIFY(guidance.contains(QStringLiteral("unedited example")));
+    QVERIFY(guidance.contains(QStringLiteral("does not validate, apply or restore")));
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Open reference sample…"))
+            QVERIFY(button->toolTip().contains(QStringLiteral("saved working configuration")));
+        if (button->text() == QStringLiteral("Compare with release example…"))
+            QVERIFY(button->toolTip().contains(QStringLiteral("unedited example")));
+    }
     QPlainTextEdit *editor = nullptr;
     for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
         if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))

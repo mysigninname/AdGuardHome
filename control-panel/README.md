@@ -455,7 +455,10 @@ linked, choose one; it is inspected before the example is read. This does not
 link the selected archive to the draft for validation or establish that its
 version matches. Check the archive's authenticity and version yourself.
 **Open reference sample** instead opens a TOML file of your choice; its origin
-and version are not verified. Both actions leave the draft unchanged.
+and version are not verified. It can be a saved configuration that previously
+worked, but is not automatically a backup or the original example. Use either
+reference to troubleshoot or review changes; neither applies, restores or
+validates the draft. The editor's **Help → Reference samples** explains both.
 **Compare setting names** reports active TOML names and type differences
 without showing values. It cannot compare commented examples, array contents,
 setting semantics, or release history, and does not establish compatibility.

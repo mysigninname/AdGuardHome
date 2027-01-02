@@ -102,10 +102,21 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
                 "Descriptions other than Essentials come from comments in your file.\n"
                 "Raw TOML shows the whole file, including comments and disabled options.\n"
                 "Hover over a tab or button for a short description.\n"
-                "The release example opens read-only beside your draft. Select the matching archive "
-                "if one is not already linked. Its authenticity must be checked separately.\n"
-                "A manually selected reference file's version and origin are not checked.\n"
+                "See Help → Reference samples for comparing your draft.\n"
                 "Line endings and Unicode paragraph separators are saved as LF."));
+    addGuide(tr("Reference samples"),
+             tr("A reference is a read-only file shown beside your draft. Use it to compare "
+                "settings and comments when troubleshooting or reviewing changes. It does not "
+                "validate, apply or restore your draft.\n\n"
+                "Open reference sample lets you choose any TOML file, such as a configuration "
+                "you saved when it was working. It is not automatically a backup or the original "
+                "example; the panel does not verify its version, origin or whether it worked.\n\n"
+                "Compare with release example opens the unedited example from the linked release "
+                "archive, or asks you to choose an archive. The archive is not changed. Choose "
+                "the release you intend to run and check its authenticity; a chosen archive is "
+                "not automatically linked to the draft for validation.\n\n"
+                "Compare setting names reports active names and TOML types, not values or "
+                "compatibility. Reference files may contain sensitive settings."));
     addGuide(tr("Safety and privacy"),
              tr("Edits stay in a local draft. Saving a copy does not apply or validate it.\n"
                 "Drafts, references and backups may contain sensitive values.\n"
@@ -121,9 +132,11 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     open->setToolTip(configTip(tr("Edit a configuration file of your choice.")));
     openSystem->setToolTip(configTip(tr("Read the installed configuration into a draft. "
                                         "Requires authorization; changes nothing.")));
-    m_openReference->setToolTip(configTip(tr("Show a chosen TOML file beside your draft.")));
-    m_archiveReference->setToolTip(configTip(tr("Show the example from the release archive "
-                                                "beside your draft without editing it.")));
+    m_openReference->setToolTip(configTip(tr("Compare a chosen TOML file, such as a saved "
+                                            "working configuration, beside your draft. Read-only; "
+                                            "it does not apply or validate changes.")));
+    m_archiveReference->setToolTip(configTip(tr("Show the unedited example from the linked or "
+                                                "chosen release archive beside your draft, read-only.")));
     m_check->setToolTip(configTip(tr("Test the draft with the program from the selected archive.")));
     m_save->setToolTip(configTip(tr("Save the draft as a new file. Nothing is applied.")));
     m_prepare->setToolTip(configTip(tr("First installation: write the draft as the system "
