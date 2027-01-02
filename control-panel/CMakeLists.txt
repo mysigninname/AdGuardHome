@@ -69,9 +69,9 @@ qt_add_executable(dns-archive-inspector
 )
 target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArchive ZLIB::ZLIB)
 
-add_executable(dns-config-sandbox configcheck_sandbox.cpp)
+add_executable(dns-config-sandbox configcheck_sandbox.cpp configcheckfilter.cpp configcheckfilter.h)
 
-add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h)
+add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h configcheckfilter.cpp configcheckfilter.h)
 target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB tomlplusplus::tomlplusplus)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
 install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
@@ -79,6 +79,14 @@ install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
+    add_executable(configvalidator-fixture tests/configvalidator_fixture.cpp)
+    qt_add_executable(config-validator-test
+        configvalidator.cpp configvalidator.h configcheckfilter.cpp configcheckfilter.h
+        tests/configvalidator_test.cpp)
+    target_include_directories(config-validator-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(config-validator-test PRIVATE Qt6::Test)
+    add_dependencies(config-validator-test configvalidator-fixture dns-archive-inspector)
+    add_test(NAME config-validator COMMAND config-validator-test)
     find_program(SH_EXECUTABLE sh)
     if(SH_EXECUTABLE)
         add_test(NAME apprun-script COMMAND ${SH_EXECUTABLE} -n
