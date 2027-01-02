@@ -155,6 +155,17 @@ output is discarded because it may contain sensitive configuration values;
 diagnose separately with care. Nothing is applied, restarted, or saved by
 this check.
 
+The draft editor's **Check draft** checks a private temporary snapshot of the
+editor contents. For a sample opened from an inspected archive, it extracts the
+executable from an archive snapshot matching the inspected digest and requires
+the executable's CPU type to match the host; it never falls back to another
+executable. The archive's authenticity still depends on its signature
+verification result. For other drafts, choose a trusted executable yourself.
+Temporary files are removed when the check closes; extraction needs temporary
+disk space and may fail if the temporary filesystem is mounted `noexec`.
+The check does not apply the draft or guarantee that a later installed
+configuration is the checked snapshot.
+
 ## Reviewing optional local integration
 
 The integration card allows a numeric IPv4 or IPv6 loopback address and a local
@@ -333,7 +344,7 @@ yourself and open it in the read-only reference pane alongside the draft. The
 panel does not verify the sample's origin or whether it matches the installed
 version. Search either pane for a setting or resolver source; searches wrap,
 and search text is not saved. Use the sample's comments for version-specific
-guidance and use the isolated check separately where possible. That check has
+guidance and use **Check draft** where possible. That check has
 the limitations described above.
 
 Both panes display file contents, which may contain secrets. The panel does not

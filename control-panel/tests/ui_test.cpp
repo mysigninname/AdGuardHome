@@ -235,6 +235,7 @@ private slots:
     void configurationPathKeyboardFocus();
     void configurationDraftSave();
     void configurationArchiveSample();
+    void archiveBoundCheck();
     void configurationDraftDiscard();
     void configurationReference();
     void integrationHealth();
@@ -1727,6 +1728,40 @@ void UiTest::configurationArchiveSample()
     QVERIFY(editor);
     QTRY_VERIFY_WITH_TIMEOUT(editor->isEnabled(), 7000);
     QCOMPARE(editor->toPlainText(), QString::fromUtf8(sample));
+    QPushButton *check = nullptr;
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Check draft…"))
+            check = button;
+    }
+    QVERIFY(check && check->isEnabled());
+    QString snapshotPath;
+    QTimer::singleShot(0, [&] {
+        auto *window = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(window);
+        auto *card = window->findChild<ConfigCheckCard *>();
+        QVERIFY(card);
+        bool foundArchive = false;
+        bool foundSnapshot = false;
+        for (auto *edit : card->findChildren<QLineEdit *>()) {
+            if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy executable path")) {
+                QCOMPARE(edit->text(), archive);
+                QVERIFY(!edit->isEnabled());
+                foundArchive = true;
+            } else if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration path")) {
+                QVERIFY(!edit->isEnabled());
+                snapshotPath = edit->text();
+                QFile snapshot(edit->text());
+                QVERIFY(snapshot.open(QIODevice::ReadOnly));
+                QCOMPARE(snapshot.readAll(), sample);
+                foundSnapshot = true;
+            }
+        }
+        QVERIFY(foundArchive && foundSnapshot);
+        window->accept();
+    });
+    check->click();
+    QVERIFY(!snapshotPath.isEmpty());
+    QVERIFY(!QFileInfo::exists(snapshotPath));
     ConfigDraftDialog changed;
     changed.loadArchiveSample(archive, QString(64, QLatin1Char('0')));
     QLabel *status = nullptr;
@@ -1736,6 +1771,63 @@ void UiTest::configurationArchiveSample()
     }
     QVERIFY(status);
     QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Could not load the sample")), 7000);
+}
+
+void UiTest::archiveBoundCheck()
+{
+    if (!QFileInfo(QStringLiteral("/usr/bin/bwrap")).isExecutable()
+        || QProcess::execute(QStringLiteral("/usr/bin/bwrap"),
+            {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"), QStringLiteral("/"),
+             QStringLiteral("/"), QStringLiteral("--"), QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Unprivileged Bubblewrap namespaces are unavailable.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("release.tar.gz"));
+    const QString configPath = directory.filePath(QStringLiteral("draft.toml"));
+    QFile config(configPath);
+    QVERIFY(config.open(QIODevice::WriteOnly));
+    QCOMPARE(config.write("draft\n"), qint64(6));
+    config.close();
+    QFile success(QStringLiteral("/bin/true"));
+    QFile failure(QStringLiteral("/bin/false"));
+    QVERIFY(success.open(QIODevice::ReadOnly));
+    QVERIFY(failure.open(QIODevice::ReadOnly));
+    const QByteArray trueBinary = success.readAll();
+    const QByteArray falseBinary = failure.readAll();
+    const auto makeArchive = [&](const QByteArray &binary) {
+        return TestArchive::make(archive, {{"linux/dnscrypt-proxy", binary}});
+    };
+    const auto digest = [&] {
+        QFile file(archive);
+        if (!file.open(QIODevice::ReadOnly))
+            return QString();
+        return QString::fromLatin1(QCryptographicHash::hash(file.readAll(),
+                                                            QCryptographicHash::Sha256).toHex());
+    };
+    QVERIFY(makeArchive(trueBinary));
+    ConfigCheckCard card;
+    card.setDraftSnapshot(configPath, archive, digest());
+    QLabel *result = nullptr;
+    for (auto *label : card.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Configuration check result"))
+            result = label;
+    }
+    QVERIFY(result);
+    QVERIFY(QMetaObject::invokeMethod(&card, "startCheck", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("check succeeded")), 15000);
+    QVERIFY(makeArchive(falseBinary));
+    QVERIFY(QMetaObject::invokeMethod(&card, "startCheck", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(result->text().contains(QStringLiteral("Could not extract")), 15000);
+    ConfigCheckCard rejected;
+    rejected.setDraftSnapshot(configPath, archive, digest());
+    QLabel *failureResult = nullptr;
+    for (auto *label : rejected.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Configuration check result"))
+            failureResult = label;
+    }
+    QVERIFY(failureResult);
+    QVERIFY(QMetaObject::invokeMethod(&rejected, "startCheck", Qt::DirectConnection));
+    QTRY_VERIFY_WITH_TIMEOUT(failureResult->text().contains(QStringLiteral("could not complete")), 15000);
 }
 
 void UiTest::configurationDraftSave()

@@ -1,4 +1,5 @@
 #include "configdraftdialog.h"
+#include "configcheckcard.h"
 #include "configdraftio.h"
 
 #include <QCloseEvent>
@@ -32,7 +33,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
       m_referenceStatus(new QLabel(tr("No reference sample loaded."), this)),
       m_searchStatus(new QLabel(this)),
       m_save(new QPushButton(tr("Save new copy…"), this)),
-      m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this))
+      m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this)),
+      m_check(new QPushButton(tr("Check draft…"), this))
 {
     setWindowTitle(tr("dnscrypt-proxy configuration draft"));
     resize(760, 600);
@@ -52,6 +54,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     buttons->addWidget(open);
     buttons->addWidget(m_save);
     buttons->addWidget(m_prepare);
+    buttons->addWidget(m_check);
     buttons->addWidget(openSample);
     buttons->addStretch();
     layout->addLayout(buttons);
@@ -97,6 +100,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     layout->addWidget(m_searchStatus);
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
+    m_check->setEnabled(false);
     m_status->setAccessibleName(tr("Draft status"));
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
@@ -109,6 +113,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
     connect(m_save, &QPushButton::clicked, this, &ConfigDraftDialog::saveCopy);
     connect(m_prepare, &QPushButton::clicked, this, &ConfigDraftDialog::prepareInitialConfig);
+    connect(m_check, &QPushButton::clicked, this, &ConfigDraftDialog::checkDraft);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
     connect(m_editor->document(), &QTextDocument::modificationChanged, this, [this](bool modified) {
         if (modified)
@@ -124,6 +129,9 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
     m_editor->setEnabled(false);
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
+    m_check->setEnabled(false);
+    m_archivePath.clear();
+    m_archiveDigest.clear();
     m_status->setText(tr("Reading the sample from the selected archive locally…"));
     auto *process = new QProcess(this);
     process->setStandardErrorFile(QProcess::nullDevice());
@@ -142,7 +150,7 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
         }
     });
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process, archivePath](int code, QProcess::ExitStatus status) {
+            [this, process, archivePath, sha256](int code, QProcess::ExitStatus status) {
         m_loadingSample = false;
         const QJsonObject result = QJsonDocument::fromJson(process->readAllStandardOutput()).object();
         if (status != QProcess::NormalExit || code != 0
@@ -156,6 +164,9 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
             m_editor->setEnabled(true);
             m_save->setEnabled(true);
             m_prepare->setEnabled(true);
+            m_check->setEnabled(true);
+            m_archivePath = archivePath;
+            m_archiveDigest = sha256;
             m_source->setText(tr("Sample from: %1").arg(archivePath));
             m_status->setText(tr("Release sample loaded. Review and edit before preparing configuration; "
                                  "nothing has been applied or validated."));
@@ -261,8 +272,37 @@ void ConfigDraftDialog::openFile()
     m_editor->setEnabled(true);
     m_save->setEnabled(true);
     m_prepare->setEnabled(true);
+    m_check->setEnabled(true);
+    m_archivePath.clear();
+    m_archiveDigest.clear();
     m_source->setText(tr("Opened: %1").arg(path));
     m_status->setText(tr("File loaded. No changes applied."));
+}
+
+void ConfigDraftDialog::checkDraft()
+{
+    QString contents = m_editor->document()->toRawText();
+    contents.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QByteArray bytes = contents.toUtf8();
+    if (bytes.isEmpty() || bytes.size() > ConfigDraftIO::maxBytes) {
+        m_status->setText(tr("The draft must be nonempty and no larger than 1 MiB to check."));
+        return;
+    }
+    QTemporaryFile snapshot;
+    if (!snapshot.open() || snapshot.write(bytes) != bytes.size() || !snapshot.flush()) {
+        m_status->setText(tr("Could not create a private temporary draft. Nothing was checked."));
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Check draft"));
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *card = new ConfigCheckCard(&dialog);
+    card->setDraftSnapshot(snapshot.fileName(), m_archivePath, m_archiveDigest);
+    layout->addWidget(card);
+    auto *close = new QPushButton(tr("Close"), &dialog);
+    layout->addWidget(close);
+    connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+    dialog.exec();
 }
 
 void ConfigDraftDialog::prepareInitialConfig()

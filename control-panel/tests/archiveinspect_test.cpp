@@ -16,6 +16,7 @@ private slots:
     void validAndWrongArchitecture();
     void invalidArchives();
     void inspectorProcess();
+    void executableExtraction();
 };
 
 void ArchiveInspectTest::validAndWrongArchitecture()
@@ -90,6 +91,67 @@ void ArchiveInspectTest::inspectorProcess()
     QCOMPARE(inspector.exitStatus(), QProcess::NormalExit);
     QCOMPARE(inspector.exitCode(), 0);
     QVERIFY(inspector.readAllStandardOutput().contains("\"ok\":true"));
+}
+
+void ArchiveInspectTest::executableExtraction()
+{
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64")
+        || QSysInfo::ByteOrder != QSysInfo::LittleEndian)
+        QSKIP("The fixture is an x86-64 ELF.");
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("release.tar.gz"));
+    const QByteArray binary = TestArchive::elf() + QByteArray("archive executable");
+    const auto digest = [&] {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return QString();
+        return QString::fromLatin1(QCryptographicHash::hash(file.readAll(),
+                                                            QCryptographicHash::Sha256).toHex());
+    };
+    const auto extract = [&](const QString &hash, QByteArray &output) {
+        QProcess process;
+        process.start(QCoreApplication::applicationDirPath() + QStringLiteral("/dns-archive-inspector"),
+                      {QStringLiteral("dnscrypt-executable"), path, hash});
+        if (!process.waitForFinished(10000) || process.exitStatus() != QProcess::NormalExit)
+            return -1;
+        output = process.readAllStandardOutput();
+        return process.exitCode();
+    };
+    QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", binary}}));
+    const QString original = digest();
+    QByteArray output;
+    QCOMPARE(extract(original, output), 0);
+    QCOMPARE(output, binary);
+    QVERIFY(extract(QString(64, QLatin1Char('0')), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", binary + 'x'}}));
+    QVERIFY(extract(original, output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"one/dnscrypt-proxy", binary},
+                                    {"two/dnscrypt-proxy", binary}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", {}, true}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"../dnscrypt-proxy", binary}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"linux/not-dnscrypt-proxy", binary}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", QByteArray("not an ELF")}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QByteArray otherCpu = binary;
+    otherCpu[18] = char(183);
+    QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", otherCpu}}));
+    QVERIFY(extract(digest(), output) != 0);
+    QVERIFY(output.isEmpty());
+    QVERIFY(QFile::remove(path));
+    QVERIFY(extract(original, output) != 0);
+    QVERIFY(output.isEmpty());
 }
 
 QTEST_GUILESS_MAIN(ArchiveInspectTest)

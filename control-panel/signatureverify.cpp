@@ -210,11 +210,17 @@ SignatureStatus runVerifier(const QString &path, const QStringList &arguments)
 }
 }
 
+bool snapshotInspectedArchive(const QString &path, const QString &expectedSha256,
+                              QTemporaryFile &snapshot)
+{
+    return expectedSha256.size() == 64
+        && snapshotFile(path, snapshot, maxArchiveSize, expectedSha256);
+}
+
 bool readDnscryptSample(const QString &archivePath, const QString &expectedSha256, QString &sample)
 {
     QTemporaryFile snapshot;
-    if (expectedSha256.size() != 64
-        || !snapshotFile(archivePath, snapshot, maxArchiveSize, expectedSha256)
+    if (!snapshotInspectedArchive(archivePath, expectedSha256, snapshot)
         || !snapshot.seek(0))
         return false;
     using ArchivePtr = std::unique_ptr<struct archive, decltype(&archive_read_free)>;

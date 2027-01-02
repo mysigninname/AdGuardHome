@@ -24,6 +24,7 @@ private:
     bool confirmDiscard();
     void openFile();
     void saveCopy();
+    void checkDraft();
     void prepareInitialConfig();
     void openReference();
     void findIn(QPlainTextEdit *editor);
@@ -38,6 +39,9 @@ private:
     QLabel *m_searchStatus;
     QPushButton *m_save;
     QPushButton *m_prepare;
+    QPushButton *m_check;
     QString m_referencePath;
+    QString m_archivePath;
+    QString m_archiveDigest;
     bool m_loadingSample = false;
 };
