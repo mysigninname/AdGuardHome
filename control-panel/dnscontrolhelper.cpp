@@ -999,7 +999,8 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
         return listenerStatus;
     QByteArray configuration;
     if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, configuration)
-        || !ConfigCompatibility::matchesSample(configuration, sample.toUtf8()))
+        || !ConfigCompatibility::matchesSample(configuration, sample.toUtf8())
+        || !ConfigCompatibility::hasSupportedInputs(configuration))
         return 89;
     QList<ConfigValidator::InputFile> files;
     if (!ConfigInputs::snapshot(configuration, QStringLiteral("/opt/dnscrypt-proxy"), &files))

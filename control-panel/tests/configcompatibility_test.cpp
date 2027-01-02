@@ -10,6 +10,7 @@ class ConfigCompatibilityTest : public QObject
 private slots:
     void sampleSubset();
     void releaseSample();
+    void supportedInputs();
 };
 
 void ConfigCompatibilityTest::sampleSubset()
@@ -41,8 +42,23 @@ void ConfigCompatibilityTest::releaseSample()
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QByteArray sample = file.readAll();
     QVERIFY(ConfigCompatibility::matchesSample(sample, sample));
+    QVERIFY(ConfigCompatibility::hasSupportedInputs(sample));
     QVERIFY(!ConfigCompatibility::matchesSample(
         QByteArray("unknown_example_option = true\n") + sample, sample));
+}
+
+void ConfigCompatibilityTest::supportedInputs()
+{
+    QVERIFY(ConfigCompatibility::hasSupportedInputs(
+        "listen_addresses = ['127.0.0.1:5353']\n[monitoring_ui]\ntls_key = ''\n"));
+    QVERIFY(!ConfigCompatibility::hasSupportedInputs(
+        "listen_addresses = ['127.0.0.1:5353']\n[monitoring_ui]\ntls_key = '/etc/key'\n"));
+    QVERIFY(!ConfigCompatibility::hasSupportedInputs(
+        "listen_addresses = ['127.0.0.1:5353']\nnew_file_option = '/etc/key'\n"));
+    QVERIFY(!ConfigCompatibility::hasSupportedInputs(
+        "[sources.custom]\ncache_file = 'custom.md'\n"));
+    QVERIFY(!ConfigCompatibility::hasSupportedInputs(
+        "\"monitoring_ui.tls_key\" = '/etc/key'\n"));
 }
 
 QTEST_GUILESS_MAIN(ConfigCompatibilityTest)

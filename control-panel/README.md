@@ -176,7 +176,9 @@ against the system configuration and refuses conflicts or uncheckable listeners.
 It also rejects configuration shapes not demonstrated by the active settings in
 the inspected archive's sample. This conservative comparison can reject valid
 settings that appear only in comments or in empty example arrays; it is not
-proof that a setting or its value is valid. The helper also runs the matching
+proof that a setting or its value is valid. A separate bounded policy rejects
+settings whose external inputs or listeners the panel does not handle, including
+nonempty monitoring UI TLS file paths. The helper also runs the matching
 archive executable against private snapshots of the system configuration and
 resolver caches in an isolated offline sandbox, then checks that those inputs
 have not changed. The required cache files and their `.minisig2` signatures
