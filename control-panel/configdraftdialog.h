@@ -36,6 +36,7 @@ private:
     void saveCopy();
     void checkDraft();
     void checkListeners();
+    void setListenerTone(const char *tone);
     void prepareInitialConfig();
     void openReference();
     void findIn(QPlainTextEdit *editor);

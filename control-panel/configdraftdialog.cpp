@@ -1,5 +1,6 @@
 #include "configdraftdialog.h"
 #include "configcheckcard.h"
+#include "configdraftguide.h"
 #include "configdraftio.h"
 #include "configsettings.h"
 #include "dnscryptlisteners.h"
@@ -11,11 +12,16 @@
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QKeySequence>
 #include <QLabel>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProcess>
@@ -24,6 +30,7 @@
 #include <QTimer>
 #include <QSplitter>
 #include <QStringDecoder>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -60,35 +67,85 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
             : QDir(appDir).filePath(QStringLiteral("bin/dns-control-helper"));
     }
     setWindowTitle(tr("dnscrypt-proxy configuration draft"));
-    resize(760, 600);
+    resize(820, 720);
     auto *layout = new QVBoxLayout(this);
-    auto *help = new QLabel(tr("Open a configuration or the official sample for the installed version. "
-                               "Edit a local draft; saving a copy does not apply or validate it. "
-                               "To prepare an initial system configuration, open the official sample extracted "
-                               "from the release archive, review it and choose Prepare initial system configuration. "
-                               "You can open a matching sample as a read-only reference, but its version "
-                               "and origin are not checked. Both panes may show sensitive values. "
-                               "Line endings and Unicode paragraph separators are saved as LF."), this);
-    help->setWordWrap(true);
-    layout->addWidget(help);
+    setStyleSheet(configDraftStyleSheet());
+    auto *menuBar = new QMenuBar(this);
+    menuBar->setNativeMenuBar(false);
+    layout->setMenuBar(menuBar);
+    auto *helpMenu = menuBar->addMenu(tr("&Help"));
+    const auto addGuide = [this, helpMenu](const QString &title, const QString &text) {
+        auto *action = helpMenu->addAction(title);
+        connect(action, &QAction::triggered, this,
+                [this, title, text] { showConfigGuide(this, title, text); });
+        return action;
+    };
+    addGuide(tr("Getting started"),
+             tr("New installation\n"
+                "1. Open the configuration sample from the selected release archive.\n"
+                "2. Change only what you need, starting with listen_addresses and server_names.\n"
+                "3. Check the draft.\n"
+                "4. Choose Prepare initial system configuration.\n\n"
+                "Existing installation\n"
+                "1. Select and inspect the matching release archive.\n"
+                "2. Open the configuration sample from that archive, then Open system configuration.\n"
+                "3. Edit, then Back up and Apply.\n"
+                "4. Use Review and restore backup to go back.\n\n"
+                "Apply and restore do not restart the service."))
+        ->setShortcut(QKeySequence::HelpContents);
+    addGuide(tr("Editing and tabs"),
+             tr("Settings lists the active options by section. Double-click one to change its value.\n"
+                "Raw TOML shows the whole file, including comments and disabled options.\n"
+                "Hover over a tab or button for a short description.\n"
+                "A reference sample is read-only; its version and origin are not checked.\n"
+                "Line endings and Unicode paragraph separators are saved as LF."));
+    addGuide(tr("Safety and privacy"),
+             tr("Edits stay in a local draft. Saving a copy does not apply or validate it.\n"
+                "Drafts, references and backups may contain sensitive values.\n"
+                "A port check does not reserve a port or identify the service using it.\n"
+                "Do not stop AdGuard Home to free port 53 without checking its role."));
+    auto *intro = new QLabel(tr("New here? See Help → Getting started. Edits stay in a local draft "
+                                "until you apply them, and may show sensitive values."), this);
+    intro->setWordWrap(true);
+    layout->addWidget(intro);
     auto *open = new QPushButton(tr("Open file…"), this);
     auto *openSystem = new QPushButton(tr("Open system configuration…"), this);
     auto *openSample = new QPushButton(tr("Open reference sample…"), this);
-    auto *buttons = new QHBoxLayout;
-    buttons->addWidget(open);
-    buttons->addWidget(openSystem);
-    buttons->addWidget(m_save);
-    buttons->addWidget(m_prepare);
-    buttons->addWidget(m_check);
-    buttons->addWidget(openSample);
-    buttons->addStretch();
-    layout->addLayout(buttons);
-    auto *systemActions = new QHBoxLayout;
-    systemActions->addWidget(m_backup);
-    systemActions->addWidget(m_apply);
-    systemActions->addWidget(m_restore);
-    systemActions->addStretch();
-    layout->addLayout(systemActions);
+    open->setToolTip(configTip(tr("Edit a configuration file of your choice.")));
+    openSystem->setToolTip(configTip(tr("Read the installed configuration into a draft. "
+                                        "Requires authorization; changes nothing.")));
+    openSample->setToolTip(configTip(tr("Show a sample beside your draft for comparison.")));
+    m_check->setToolTip(configTip(tr("Test the draft with the program from the selected archive.")));
+    m_save->setToolTip(configTip(tr("Save the draft as a new file. Nothing is applied.")));
+    m_prepare->setToolTip(configTip(tr("First installation: write the draft as the system "
+                                       "configuration.")));
+    m_backup->setToolTip(configTip(tr("Keep a private copy of the opened system configuration.")));
+    m_apply->setToolTip(configTip(tr("Validate the draft and replace the system configuration. "
+                                     "The service is not restarted.")));
+    m_restore->setToolTip(configTip(tr("Review the backup, then swap it back in.")));
+    for (auto *button : {m_check, m_prepare, m_apply})
+        button->setProperty("primaryAction", true);
+    auto *steps = new QHBoxLayout;
+    const auto addStep = [this, steps](const QString &title) {
+        auto *box = new QGroupBox(title, this);
+        auto *grid = new QGridLayout(box);
+        steps->addWidget(box);
+        return grid;
+    };
+    auto *openStep = addStep(tr("1. Open"));
+    openStep->addWidget(open, 0, 0);
+    openStep->addWidget(openSystem, 1, 0);
+    openStep->addWidget(openSample, 2, 0);
+    auto *checkStep = addStep(tr("2. Check and save"));
+    checkStep->addWidget(m_check, 0, 0);
+    checkStep->addWidget(m_save, 1, 0);
+    checkStep->setRowStretch(2, 1);
+    auto *systemStep = addStep(tr("3. Update the system"));
+    systemStep->addWidget(m_prepare, 0, 0);
+    systemStep->addWidget(m_backup, 1, 0);
+    systemStep->addWidget(m_apply, 2, 0);
+    systemStep->addWidget(m_restore, 3, 0);
+    layout->addLayout(steps);
     m_source->setAccessibleName(tr("Opened configuration file"));
     m_source->setTextFormat(Qt::PlainText);
     m_source->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -110,6 +167,10 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     m_editorTabs->setAccessibleName(tr("Configuration editing modes"));
     m_editorTabs->addTab(m_settings, tr("Settings"));
     m_editorTabs->addTab(m_editor, tr("Raw TOML"));
+    m_editorTabs->setTabToolTip(0, configTip(tr("Active options grouped by section. "
+                                                "Double-click a value to change it.")));
+    m_editorTabs->setTabToolTip(1, configTip(tr("The whole file, including comments and "
+                                                "disabled options.")));
     draftLayout->addWidget(m_editorTabs);
     auto *referenceLayout = new QVBoxLayout(m_referencePane);
     referenceLayout->setContentsMargins(0, 0, 0, 0);
@@ -148,6 +209,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     m_listenerStatus->setTextFormat(Qt::PlainText);
     m_listenerStatus->setWordWrap(true);
     m_listenerStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_listenerStatus->setProperty("tone", QStringLiteral("info"));
     layout->addWidget(m_listenerStatus);
     auto *close = new QPushButton(tr("Close"), this);
     layout->addWidget(close);
@@ -190,6 +252,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     connect(m_listenerTimer, &QTimer::timeout, this, &ConfigDraftDialog::checkListeners);
     connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
         m_listenerStatus->setText(tr("Listen ports have not been checked for these edits."));
+        setListenerTone("info");
         m_listenerTimer->start(500);
     });
     connect(m_editorTabs, &QTabWidget::currentChanged, this, [this](int index) {
@@ -211,6 +274,7 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
     m_settings->refresh();
     m_listenerTimer->stop();
     m_listenerStatus->setText(tr("Listen ports have not been checked."));
+    setListenerTone("info");
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
@@ -612,9 +676,11 @@ void ConfigDraftDialog::checkListeners()
     QString error;
     if (!dnscryptListeners(text, &listeners, &error)) {
         m_listenerStatus->setText(tr("Listen port status is unknown: %1").arg(error));
+        setListenerTone("warning");
         return;
     }
     QStringList problems;
+    bool anyBusy = false;
     for (const auto &listener : listeners) {
         const PortCheck result = checkDnsPort(listener.address, listener.port);
         const bool busy = (listener.tcp && result.tcp.state == PortState::InUse)
@@ -623,6 +689,7 @@ void ConfigDraftDialog::checkListeners()
                               && result.tcp.state != PortState::InUse)
             || (listener.udp && result.udp.state != PortState::Available
                 && result.udp.state != PortState::InUse);
+        anyBusy = anyBusy || busy;
         if (busy || unknown) {
             problems.append(tr("%1: %2 port %3 is %4")
                                 .arg(listener.setting, listener.address.toString())
@@ -643,6 +710,14 @@ void ConfigDraftDialog::checkListeners()
                                       .arg(problems.mid(0, 12).join(QLatin1Char('\n')),
                                            remaining ? tr("\n%1 additional result(s).").arg(remaining) : QString()));
     }
+    setListenerTone(problems.isEmpty() ? "ok" : anyBusy ? "error" : "warning");
+}
+
+void ConfigDraftDialog::setListenerTone(const char *tone)
+{
+    m_listenerStatus->setProperty("tone", QString::fromLatin1(tone));
+    m_listenerStatus->style()->unpolish(m_listenerStatus);
+    m_listenerStatus->style()->polish(m_listenerStatus);
 }
 
 void ConfigDraftDialog::openReference()

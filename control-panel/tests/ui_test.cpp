@@ -262,6 +262,7 @@ private slots:
     void structuredReleaseSample();
     void draftListenerWarning();
     void configurationDraftDiscard();
+    void configurationDraftGuidance();
     void configurationReference();
     void settingsComparison();
     void openSystemConfiguration();
@@ -2159,6 +2160,44 @@ void UiTest::archiveBoundCheck()
     QTRY_VERIFY_WITH_TIMEOUT(failureResult->text().contains(QStringLiteral("could not complete")), 15000);
     QVERIFY(config.open(QIODevice::ReadOnly));
     QCOMPARE(config.readAll(), QByteArray("draft\n"));
+}
+
+void UiTest::configurationDraftGuidance()
+{
+    ConfigDraftDialog dialog;
+    auto *menuBar = dialog.findChild<QMenuBar *>();
+    QVERIFY(menuBar);
+    QCOMPARE(menuBar->actions().size(), 1);
+    QCOMPARE(menuBar->actions().first()->menu()->actions().size(), 3);
+    QPlainTextEdit *editor = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+    }
+    QVERIFY(editor);
+    editor->setEnabled(true);
+    editor->setPlainText(QStringLiteral("cache = true\n[query_log]\nformat = 'tsv'\n"
+                                        "[\"<b>x\"]\ny = 1\n"));
+    QTabWidget *modes = nullptr;
+    QTabWidget *sections = nullptr;
+    auto *settings = dialog.findChild<ConfigSettings *>();
+    QVERIFY(settings);
+    settings->refresh();
+    for (auto *tabs : dialog.findChildren<QTabWidget *>()) {
+        if (tabs->accessibleName() == QStringLiteral("Configuration editing modes"))
+            modes = tabs;
+        else
+            sections = tabs;
+    }
+    QVERIFY(modes && sections);
+    QVERIFY(!modes->tabToolTip(0).isEmpty() && !modes->tabToolTip(1).isEmpty());
+    QCOMPARE(sections->count(), 3);
+    for (int i = 0; i < sections->count(); ++i) {
+        QVERIFY(!sections->tabToolTip(i).isEmpty());
+        QVERIFY(!sections->tabToolTip(i).contains(QStringLiteral("<b>x")));
+        if (sections->tabText(i).contains(QStringLiteral("query_log")))
+            QVERIFY(sections->tabToolTip(i).contains(QStringLiteral("browsing activity")));
+    }
 }
 
 void UiTest::configurationDraftSave()

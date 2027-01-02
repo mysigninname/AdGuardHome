@@ -1,4 +1,5 @@
 #include "configsettings.h"
+#include "configdraftguide.h"
 #include "configdraftio.h"
 
 #include <QInputDialog>
@@ -236,7 +237,8 @@ void ConfigSettings::refresh()
                 tree->setProperty("sectionIdentity", !path.isEmpty()
                     ? QStringLiteral("table:") + displayPath(path)
                     : QStringLiteral("heading:%1").arg(heading));
-                m_sections->addTab(tree, title);
+                const int tab = m_sections->addTab(tree, title);
+                m_sections->setTabToolTip(tab, configSectionTip(path.isEmpty() ? title : path.first()));
                 if (path.isEmpty())
                     rootSections.insert(heading, tree);
                 else

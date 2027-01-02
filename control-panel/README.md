@@ -372,6 +372,12 @@ not support the check.
 
 ## Editing an offline configuration draft
 
+The editor's buttons are grouped into **Open**, **Check and save** and **Update
+the system** steps. **Help** (F1 for Getting started) explains the workflow,
+tabs and safety notes, and hovering over a tab or workflow button shows a short
+description. The listener status has a coloured bar: green when recognized
+ports were available, red when one is in use and amber when unknown.
+
 The draft editor opens a user-selected dnscrypt-proxy configuration or the
 official sample for the installed version. **Open system configuration** requests authorization to read the
 fixed `/opt/dnscrypt-proxy/dnscrypt-proxy.toml` into a local draft; it does not
