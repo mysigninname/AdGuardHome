@@ -133,6 +133,13 @@ automatic download is unavailable; no substitute is silently selected.
 selected automatically. A CPU type match alone does not guarantee a binary
 will run on the system.
 
+After a verified dnscrypt-proxy download, the panel extracts its executable
+into a private version-labelled folder under `~/dns-control-downloads/`.
+The archive and signature remain alongside it. Each download gets a separate
+folder; existing releases are not replaced. The executable chooser starts in
+that directory. Extraction does not install or start the service; errors are
+shown and the verified archive remains available.
+
 ## Checking dnscrypt-proxy configuration
 
 Select a trusted installed dnscrypt-proxy executable and a readable

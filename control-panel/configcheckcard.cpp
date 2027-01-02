@@ -1,4 +1,5 @@
 #include "configcheckcard.h"
+#include "downloadextraction.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -18,7 +19,7 @@
 
 namespace {
 QWidget *pathSelector(QLineEdit *edit, const QString &dialogTitle, const QString &filter,
-                      QWidget *parent)
+                      QWidget *parent, const QString &initialDirectory = {})
 {
     auto *row = new QWidget(parent);
     row->setFocusProxy(edit);
@@ -29,8 +30,10 @@ QWidget *pathSelector(QLineEdit *edit, const QString &dialogTitle, const QString
     auto *browse = new QPushButton(QObject::tr("Browse…"), row);
     browse->setAccessibleName(dialogTitle);
     layout->addWidget(browse);
-    QObject::connect(browse, &QPushButton::clicked, row, [edit, row, dialogTitle, filter] {
-        const QString path = QFileDialog::getOpenFileName(row, dialogTitle, {}, filter);
+    QObject::connect(browse, &QPushButton::clicked, row, [edit, row, dialogTitle, filter, initialDirectory] {
+        const QString path = QFileDialog::getOpenFileName(row, dialogTitle,
+                                                           edit->text().isEmpty() ? initialDirectory : edit->text(),
+                                                           filter);
         if (!path.isEmpty())
             edit->setText(path);
     });
@@ -54,7 +57,8 @@ ConfigCheckCard::ConfigCheckCard(QWidget *parent)
     auto *form = new QFormLayout;
     m_executable->setAccessibleName(tr("dnscrypt-proxy executable path"));
     m_config->setAccessibleName(tr("dnscrypt-proxy configuration path"));
-    m_executableRow = pathSelector(m_executable, tr("Choose dnscrypt-proxy executable"), {}, this);
+    m_executableRow = pathSelector(m_executable, tr("Choose dnscrypt-proxy executable"), {}, this,
+                                   dnscryptDownloadsDirectory());
     m_configRow = pathSelector(m_config, tr("Choose configuration"), tr("TOML files (*.toml);;All files (*)"), this);
     m_executableLabel->setBuddy(m_executableRow);
     form->addRow(m_executableLabel, m_executableRow);

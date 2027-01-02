@@ -3,6 +3,7 @@
 #include "signatureverify.h"
 #include "configdraftdialog.h"
 #include "changelogdialog.h"
+#include "downloadextraction.h"
 
 #include <QCoreApplication>
 #include <QDialog>
@@ -362,9 +363,11 @@ void ReleaseCard::download()
                                  "from the project's official GitHub release?\n\n"
                                  "The archive and any required verification file will be downloaded "
                                  "to a private folder under %4. Verified downloads remain there after "
-                                 "the panel closes. No service is installed without a separate confirmation.")
+                                 "the panel closes. For dnscrypt-proxy, the matching executable is also "
+                                 "extracted to that folder. "
+                                 "No service is installed without a separate confirmation.")
                                   .arg(m_assetName, m_latestVersion, QSysInfo::currentCpuArchitecture(),
-                                       QDir::homePath()),
+                                       m_dnscrypt ? dnscryptDownloadsDirectory() : QDir::homePath()),
                               QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
         != QMessageBox::Yes)
         return;
@@ -372,8 +375,16 @@ void ReleaseCard::download()
     m_update->setEnabled(false);
     m_tempArchive.clear();
     m_archiveDigest.clear();
-    m_temp = std::make_unique<QTemporaryDir>(
-        QDir(QDir::homePath()).filePath(QStringLiteral("dns-control-download-XXXXXX")));
+    if (m_dnscrypt && !prepareDnscryptDownloadsDirectory()) {
+        m_result->setText(tr("Could not create or use the private download directory %1. "
+                             "It must be owned by you and inaccessible to other users.")
+                              .arg(dnscryptDownloadsDirectory()));
+        return;
+    }
+    const QString folder = m_dnscrypt
+        ? QDir(dnscryptDownloadsDirectory()).filePath(m_assetName + QStringLiteral("-XXXXXX"))
+        : QDir(QDir::homePath()).filePath(QStringLiteral("dns-control-download-XXXXXX"));
+    m_temp = std::make_unique<QTemporaryDir>(folder);
     if (!m_temp->isValid()) {
         m_result->setText(tr("Could not create a private download folder in %1. Check permissions and disk space.")
                               .arg(QDir::homePath()));
@@ -510,12 +521,22 @@ void ReleaseCard::finishDownload(QNetworkReply *reply)
             reply->deleteLater();
             return;
         }
-        m_downloadReady = true;
         m_temp->setAutoRemove(false);
-        m_update->setEnabled(m_backend.init != InitSystem::Unknown);
-        m_result->setText(tr("Verified download: %1\nSHA-256: %2\nDNSCrypt signature verified "
-                             "for this downloaded snapshot.")
-                              .arg(m_tempArchive, sha));
+        m_result->setText(tr("Signature verified. Extracting the matching executable…"));
+        auto *extract = new DownloadExtraction(m_tempArchive, sha, m_temp->path(), this);
+        connect(extract, &DownloadExtraction::finished, this, [this, sha](bool ok, const QString &path) {
+            m_downloadReady = true;
+            m_button->setEnabled(true);
+            m_update->setEnabled(m_backend.init != InitSystem::Unknown);
+            m_result->setText(tr("Verified download: %1\nSHA-256: %2\n"
+                                 "DNSCrypt signature verified for this downloaded snapshot.\n%3")
+                                  .arg(m_tempArchive, sha,
+                                       ok ? tr("Extracted executable: %1").arg(path)
+                                          : tr("Executable extraction failed. You can still open the "
+                                               "archive sample and check it against the archive.")));
+        });
+        continues = true;
+        extract->start();
         reply->deleteLater();
         return;
     }

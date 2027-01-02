@@ -25,6 +25,8 @@ qt_add_executable(dns-control-panel
     changelogdialog.h
     configcheckcard.cpp
     configcheckcard.h
+    downloadextraction.cpp
+    downloadextraction.h
     configdraftdialog.cpp
     configdraftdialog.h
     configdraftio.cpp
@@ -159,6 +161,13 @@ if(BUILD_TESTING)
     target_link_libraries(config-draft-io-test PRIVATE Qt6::Test)
     add_test(NAME config-draft-io COMMAND config-draft-io-test)
 
+    qt_add_executable(download-extraction-test
+        downloadextraction.cpp downloadextraction.h tests/downloadextraction_test.cpp)
+    target_include_directories(download-extraction-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(download-extraction-test PRIVATE Qt6::Test LibArchive::LibArchive)
+    add_dependencies(download-extraction-test dns-archive-inspector)
+    add_test(NAME download-extraction COMMAND download-extraction-test)
+
     qt_add_executable(archive-inspection-test
         archiveinspect.cpp
         archiveinspect.h
@@ -200,6 +209,8 @@ if(BUILD_TESTING)
         changelogdialog.h
         configcheckcard.cpp
         configcheckcard.h
+        downloadextraction.cpp
+        downloadextraction.h
         configdraftdialog.cpp
         configdraftdialog.h
         configdraftio.cpp
