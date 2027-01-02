@@ -30,6 +30,9 @@ private:
     void openFile();
     void openSystemConfig();
     void backupSystemConfig();
+    void applySystemConfig();
+    void reviewSystemBackup();
+    void updateSystemConfig(bool restore, const QByteArray &contents);
     void saveCopy();
     void checkDraft();
     void checkListeners();
@@ -53,6 +56,8 @@ private:
     QPushButton *m_prepare;
     QPushButton *m_check;
     QPushButton *m_backup;
+    QPushButton *m_apply;
+    QPushButton *m_restore;
     QString m_referencePath;
     QString m_archivePath;
     QString m_archiveDigest;

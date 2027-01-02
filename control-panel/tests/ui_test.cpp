@@ -265,6 +265,7 @@ private slots:
     void configurationReference();
     void settingsComparison();
     void openSystemConfiguration();
+    void applyAndRestoreSystemConfiguration();
     void integrationHealth();
     void integrationBackup();
     void integrationRestore();
@@ -2498,6 +2499,103 @@ void UiTest::openSystemConfiguration()
     open->click();
     QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("previous draft was not changed")), 5000);
     QCOMPARE(editor->toPlainText(), QStringLiteral("server_names = [\"private-value\"]\n"));
+}
+
+void UiTest::applyAndRestoreSystemConfiguration()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("release.tar.gz"));
+    QVERIFY(TestArchive::make(archive, {{"linux-x86_64/example-dnscrypt-proxy.toml",
+                                        QByteArray("listen_addresses = ['127.0.0.1:53']\n")}}));
+    QFile archiveFile(archive);
+    QVERIFY(archiveFile.open(QIODevice::ReadOnly));
+    const QString archiveDigest = QString::fromLatin1(
+        QCryptographicHash::hash(archiveFile.readAll(), QCryptographicHash::Sha256).toHex());
+    QFile authorization(directory.filePath(QStringLiteral("authorization")));
+    QVERIFY(authorization.open(QIODevice::WriteOnly));
+    QCOMPARE(authorization.write("#!/bin/sh\nexec \"$@\"\n"), qint64(20));
+    authorization.close();
+    QVERIFY(authorization.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    const QByteArray original("setting = 1\n"), draft("setting = 2\n"), backup("setting = 3\n");
+    const QByteArray oldDigest = QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex();
+    const QByteArray draftDigest = QCryptographicHash::hash(draft, QCryptographicHash::Sha256).toHex();
+    const QByteArray backupDigest = QCryptographicHash::hash(backup, QCryptographicHash::Sha256).toHex();
+    QFile helper(directory.filePath(QStringLiteral("helper")));
+    QVERIFY(helper.open(QIODevice::WriteOnly));
+    const QByteArray script = QByteArray("#!/bin/sh\ncase \"$1\" in\n"
+        "read-dnscrypt-config) printf 'setting = 1\\n' ;;\n"
+        "read-dnscrypt-backup) printf 'setting = 3\\n' ;;\n"
+        "apply-dnscrypt-config) [ \"$4\" = ") + oldDigest + " ] && [ \"$6\" = " + draftDigest
+        + " ] && [ \"$(sha256sum \"$5\" | cut -d ' ' -f1)\" = \"$6\" ] || exit 1 ;;\n"
+        "restore-dnscrypt-config) [ \"$4\" = " + draftDigest + " ] && [ \"$6\" = " + backupDigest
+        + " ] || exit 1 ;;\n"
+        "*) exit 1 ;;\nesac\n";
+    QCOMPARE(helper.write(script), qint64(script.size()));
+    helper.close();
+    QVERIFY(helper.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    ConfigDraftDialog dialog(nullptr, authorization.fileName(), helper.fileName());
+    dialog.loadArchiveSample(archive, archiveDigest);
+    QLabel *status = nullptr;
+    QPlainTextEdit *editor = nullptr;
+    QPushButton *open = nullptr, *apply = nullptr, *restore = nullptr;
+    for (auto *label : dialog.findChildren<QLabel *>())
+        if (label->accessibleName() == QStringLiteral("Draft status"))
+            status = label;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>())
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Open system configuration…")) open = button;
+        if (button->text() == QStringLiteral("Apply system configuration…")) apply = button;
+        if (button->text() == QStringLiteral("Review and restore backup…")) restore = button;
+    }
+    QVERIFY(status && editor && open && apply && restore);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Release sample loaded")), 7000);
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(box);
+        box->button(QMessageBox::Yes)->click();
+    });
+    open->click();
+    QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled() && restore->isEnabled(), 5000);
+    editor->setPlainText(QString::fromUtf8(draft));
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(box);
+        box->button(QMessageBox::Yes)->click();
+    });
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Configuration applied")), 5000);
+    bool reviewed = false;
+    QTimer reviewTimer;
+    connect(&reviewTimer, &QTimer::timeout, &dialog, [&] {
+        auto *review = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!review || review->windowTitle() != QStringLiteral("Review private configuration backup"))
+            return;
+        auto *preview = review->findChild<QPlainTextEdit *>();
+        QVERIFY(preview && preview->isReadOnly());
+        QCOMPARE(preview->toPlainText(), QString::fromUtf8(backup));
+        reviewed = true;
+        reviewTimer.stop();
+        review->accept();
+    });
+    reviewTimer.start(10);
+    restore->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Backup restored")), 5000);
+    QVERIFY(reviewed);
+    QCOMPARE(editor->toPlainText(), QString::fromUtf8(backup));
+    QVERIFY(helper.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(helper.write("#!/bin/sh\nexit 93\n"), qint64(18));
+    helper.close();
+    QTimer::singleShot(0, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(box);
+        box->button(QMessageBox::Yes)->click();
+    });
+    apply->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("outcome may be uncertain")), 5000);
+    QVERIFY(!apply->isEnabled() && !restore->isEnabled());
 }
 
 void UiTest::integrationHealth()

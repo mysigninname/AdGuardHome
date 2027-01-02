@@ -47,6 +47,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
       m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this)),
       m_check(new QPushButton(tr("Check draft…"), this)),
       m_backup(new QPushButton(tr("Back up opened system configuration…"), this)),
+      m_apply(new QPushButton(tr("Apply system configuration…"), this)),
+      m_restore(new QPushButton(tr("Review and restore backup…"), this)),
       m_authorizationProgram(authorizationProgram.isEmpty()
                                  ? QStringLiteral("/usr/bin/pkexec") : authorizationProgram),
       m_privilegedHelper(privilegedHelper)
@@ -61,7 +63,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     resize(760, 600);
     auto *layout = new QVBoxLayout(this);
     auto *help = new QLabel(tr("Open a configuration or the official sample for the installed version. "
-                               "Edit a local draft; saving creates a new file and does not apply or validate it. "
+                               "Edit a local draft; saving a copy does not apply or validate it. "
                                "To prepare an initial system configuration, open the official sample extracted "
                                "from the release archive, review it and choose Prepare initial system configuration. "
                                "You can open a matching sample as a read-only reference, but its version "
@@ -83,6 +85,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     layout->addLayout(buttons);
     auto *systemActions = new QHBoxLayout;
     systemActions->addWidget(m_backup);
+    systemActions->addWidget(m_apply);
+    systemActions->addWidget(m_restore);
     systemActions->addStretch();
     layout->addLayout(systemActions);
     m_source->setAccessibleName(tr("Opened configuration file"));
@@ -134,6 +138,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
     m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
     m_status->setAccessibleName(tr("Draft status"));
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
@@ -148,6 +154,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
     connect(open, &QPushButton::clicked, this, &ConfigDraftDialog::openFile);
     connect(openSystem, &QPushButton::clicked, this, &ConfigDraftDialog::openSystemConfig);
     connect(m_backup, &QPushButton::clicked, this, &ConfigDraftDialog::backupSystemConfig);
+    connect(m_apply, &QPushButton::clicked, this, &ConfigDraftDialog::applySystemConfig);
+    connect(m_restore, &QPushButton::clicked, this, &ConfigDraftDialog::reviewSystemBackup);
     connect(openSample, &QPushButton::clicked, this, &ConfigDraftDialog::openReference);
     connect(findDraft, &QPushButton::clicked, this, [this] { findIn(m_editor); });
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
@@ -207,6 +215,8 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
     m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
     m_systemDigest.clear();
     m_archivePath.clear();
     m_archiveDigest.clear();
@@ -269,8 +279,8 @@ void ConfigDraftDialog::openSystemConfig()
     }
     if (QMessageBox::question(this, tr("Open system configuration"),
         tr("Authorize reading /opt/dnscrypt-proxy/dnscrypt-proxy.toml into this editor? "
-           "Its contents may be sensitive. This opens a local draft only; it cannot apply changes "
-           "to the system file or restart the service."),
+           "Its contents may be sensitive. Applying changes requires separate authorization "
+           "and a matching release archive; the service is not restarted automatically."),
         QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return;
 
@@ -279,12 +289,16 @@ void ConfigDraftDialog::openSystemConfig()
     const bool couldPrepare = m_prepare->isEnabled();
     const bool couldCheck = m_check->isEnabled();
     const bool couldBackup = m_backup->isEnabled();
+    const bool couldApply = m_apply->isEnabled();
+    const bool couldRestore = m_restore->isEnabled();
     m_loadingSample = true;
     m_editor->setEnabled(false);
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
     m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
     m_status->setText(tr("Waiting for authorization to read the system configuration…"));
     auto *process = new QProcess(this);
     process->setStandardInputFile(QProcess::nullDevice());
@@ -301,7 +315,7 @@ void ConfigDraftDialog::openSystemConfig()
     auto *timer = new QTimer(process);
     timer->setSingleShot(true);
     connect(timer, &QTimer::timeout, process, &QProcess::kill);
-    const auto finish = [this, process, output, tooLarge, wasEnabled, couldSave, couldPrepare, couldCheck, couldBackup]
+    const auto finish = [this, process, output, tooLarge, wasEnabled, couldSave, couldPrepare, couldCheck, couldBackup, couldApply, couldRestore]
                         (bool success) {
         output->append(process->readAllStandardOutput());
         QStringDecoder decoder(QStringDecoder::Utf8);
@@ -314,6 +328,8 @@ void ConfigDraftDialog::openSystemConfig()
             m_prepare->setEnabled(couldPrepare);
             m_check->setEnabled(couldCheck);
             m_backup->setEnabled(couldBackup);
+            m_apply->setEnabled(couldApply);
+            m_restore->setEnabled(couldRestore);
             m_status->setText(tr("Could not read the system configuration. Authorization may have been "
                                  "cancelled, or the file or system directories may be unavailable or unsafe. "
                                  "The previous draft was not changed."));
@@ -327,11 +343,12 @@ void ConfigDraftDialog::openSystemConfig()
             m_systemDigest = QString::fromLatin1(
                 QCryptographicHash::hash(*output, QCryptographicHash::Sha256).toHex());
             m_backup->setEnabled(true);
-            m_archivePath.clear();
-            m_archiveDigest.clear();
+            m_apply->setEnabled(!m_archivePath.isEmpty());
+            m_restore->setEnabled(!m_archivePath.isEmpty());
             m_source->setText(tr("Draft read from /opt/dnscrypt-proxy/dnscrypt-proxy.toml"));
-            m_status->setText(tr("System configuration opened as a draft. Changes cannot be applied "
-                                 "to the system file by this editor."));
+            m_status->setText(m_archivePath.isEmpty()
+                ? tr("System configuration opened. To apply or restore, first load the sample from an inspected matching archive, then reopen this configuration.")
+                : tr("System configuration opened. Apply or restore validates against the selected archive and installed executable."));
         }
         m_settings->refresh();
         process->deleteLater();
@@ -362,6 +379,8 @@ void ConfigDraftDialog::backupSystemConfig()
         return;
     m_loadingSample = true;
     m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
     m_status->setText(tr("Waiting for authorization to back up the system configuration…"));
     auto *process = new QProcess(this);
     process->setStandardInputFile(QProcess::nullDevice());
@@ -374,6 +393,8 @@ void ConfigDraftDialog::backupSystemConfig()
         if (error == QProcess::FailedToStart) {
             m_loadingSample = false;
             m_backup->setEnabled(!m_systemDigest.isEmpty());
+            m_apply->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+            m_restore->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
             m_status->setText(tr("Could not start authorization. No backup was created."));
             process->deleteLater();
         }
@@ -382,11 +403,15 @@ void ConfigDraftDialog::backupSystemConfig()
             [this, process](int code, QProcess::ExitStatus status) {
         m_loadingSample = false;
         m_backup->setEnabled(!m_systemDigest.isEmpty());
+        m_apply->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+        m_restore->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
         if (status == QProcess::NormalExit && code == 0)
             m_status->setText(tr("Private system configuration backup created. The draft was not applied."));
         else if (status == QProcess::NormalExit && code == 65) {
             m_systemDigest.clear();
             m_backup->setEnabled(false);
+            m_apply->setEnabled(false);
+            m_restore->setEnabled(false);
             m_status->setText(tr("The system configuration changed since it was opened. "
                                  "No backup was created; open it again before retrying."));
         } else if (status == QProcess::NormalExit && code == 81)
@@ -399,6 +424,182 @@ void ConfigDraftDialog::backupSystemConfig()
     process->start(m_authorizationProgram,
                    {m_privilegedHelper, QStringLiteral("backup-dnscrypt-config"), m_systemDigest});
     timer->start(120000);
+}
+
+void ConfigDraftDialog::applySystemConfig()
+{
+    if (m_loadingSample || m_systemDigest.isEmpty() || m_archivePath.isEmpty())
+        return;
+    QString text = m_editor->document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    const QByteArray contents = text.toUtf8();
+    if (contents.isEmpty() || contents.size() > ConfigDraftIO::maxBytes) {
+        m_status->setText(tr("The draft must be nonempty and no larger than 1 MiB."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Apply system configuration"),
+        tr("Apply the reviewed draft using archive %1? Its executable must match the installed binary, "
+           "but matching does not authenticate the archive or its sample; select a trusted release. "
+           "The current configuration must be unchanged and a private backup will be created or reused "
+           "only if it matches. Only root-owned 0600 files without extended attributes are supported. "
+           "New listen ports are checked momentarily; ownership of unchanged ports is not verified. "
+           "The service will not be restarted. Continue?").arg(m_archivePath),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes)
+        updateSystemConfig(false, contents);
+}
+
+void ConfigDraftDialog::reviewSystemBackup()
+{
+    if (m_loadingSample || m_systemDigest.isEmpty() || m_archivePath.isEmpty() || !confirmDiscard())
+        return;
+    m_loadingSample = true;
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
+    m_backup->setEnabled(false);
+    m_editorTabs->setEnabled(false);
+    m_status->setText(tr("Waiting for authorization to read the private backup…"));
+    auto *process = new QProcess(this);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    const auto output = std::make_shared<QByteArray>();
+    connect(process, &QProcess::readyReadStandardOutput, process, [process, output] {
+        output->append(process->read(ConfigDraftIO::maxBytes + 1 - output->size()));
+        if (output->size() > ConfigDraftIO::maxBytes)
+            process->kill();
+    });
+    auto *timer = new QTimer(process);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, process, &QProcess::kill);
+    const auto finish = [this, process, output](bool success) {
+        output->append(process->readAllStandardOutput());
+        QStringDecoder decoder(QStringDecoder::Utf8);
+        const QString text = decoder.decode(*output);
+        m_loadingSample = false;
+        m_editorTabs->setEnabled(true);
+        m_backup->setEnabled(!m_systemDigest.isEmpty());
+        m_apply->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+        m_restore->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+        if (!success || output->isEmpty() || output->size() > ConfigDraftIO::maxBytes
+            || decoder.hasError() || text.contains(QChar::Null)) {
+            m_status->setText(tr("Could not read the backup. Authorization may have been cancelled or the backup may be missing or unsafe."));
+            process->deleteLater();
+            return;
+        }
+        QDialog review(this);
+        review.setWindowTitle(tr("Review private configuration backup"));
+        review.resize(700, 500);
+        auto *layout = new QVBoxLayout(&review);
+        auto *notice = new QLabel(tr("Review this potentially sensitive backup. Restoring validates it against "
+                                     "the installed binary and the selected archive, then exchanges it with "
+                                     "the current configuration. A binary match does not authenticate the "
+                                     "archive or its sample; use a trusted release. Only root-owned 0600 files "
+                                     "without extended attributes are supported. The service will not be restarted."), &review);
+        notice->setWordWrap(true);
+        layout->addWidget(notice);
+        auto *preview = new QPlainTextEdit(&review);
+        preview->setAccessibleName(tr("Private configuration backup"));
+        preview->setReadOnly(true);
+        preview->setPlainText(text);
+        layout->addWidget(preview);
+        auto *restore = new QPushButton(tr("Restore reviewed backup"), &review);
+        auto *cancel = new QPushButton(tr("Cancel"), &review);
+        layout->addWidget(restore);
+        layout->addWidget(cancel);
+        connect(restore, &QPushButton::clicked, &review, &QDialog::accept);
+        connect(cancel, &QPushButton::clicked, &review, &QDialog::reject);
+        const bool accepted = review.exec() == QDialog::Accepted;
+        process->deleteLater();
+        if (accepted)
+            updateSystemConfig(true, *output);
+        else
+            m_status->setText(tr("Restore cancelled. No configuration was changed."));
+    };
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finish(false);
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [finish](int code, QProcess::ExitStatus status) {
+        finish(status == QProcess::NormalExit && code == 0);
+    });
+    process->start(m_authorizationProgram, {m_privilegedHelper, QStringLiteral("read-dnscrypt-backup")});
+    timer->start(120000);
+}
+
+void ConfigDraftDialog::updateSystemConfig(bool restore, const QByteArray &contents)
+{
+    auto *process = new QProcess(this);
+    auto *snapshot = new QTemporaryFile(process);
+    if (!snapshot->open() || snapshot->write(contents) != contents.size() || !snapshot->flush()) {
+        m_status->setText(tr("Could not create a private snapshot. No configuration was changed."));
+        delete process;
+        return;
+    }
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex());
+    const QStringList args{m_privilegedHelper,
+                           restore ? QStringLiteral("restore-dnscrypt-config")
+                                   : QStringLiteral("apply-dnscrypt-config"),
+                           m_archivePath, m_archiveDigest, m_systemDigest,
+                           snapshot->fileName(), digest};
+    m_loadingSample = true;
+    m_editorTabs->setEnabled(false);
+    m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
+    m_status->setText(tr("Waiting for authorization and isolated configuration validation…"));
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardOutputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    auto *timer = new QTimer(process);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, process, &QProcess::kill);
+    const auto finish = [this, process, digest, contents, restore](int code, bool normal) {
+        m_loadingSample = false;
+        m_editorTabs->setEnabled(true);
+        if (normal && code == 0) {
+            m_systemDigest = digest;
+            if (restore)
+                m_editor->setPlainText(QString::fromUtf8(contents));
+            m_editor->document()->setModified(false);
+            m_settings->refresh();
+            m_status->setText(restore
+                ? tr("Backup restored; the previous configuration is now the private backup. The service was not restarted.")
+                : tr("Configuration applied and private backup retained. The service was not restarted."));
+        } else if (normal && code == 81) {
+            m_status->setText(tr("The existing backup differs from the current configuration or is unsafe. It was not overwritten."));
+        } else if (normal && code == 88) {
+            m_status->setText(tr("The archive could not be inspected or its executable does not match the installed binary."));
+        } else if (normal && code == 89) {
+            m_status->setText(tr("The configuration contains unsupported or unrecognized settings for this release."));
+        } else if (normal && code == 90) {
+            m_status->setText(tr("Required resolver cache files or signatures are missing or unsafe."));
+        } else if (normal && code == 91) {
+            m_status->setText(tr("The installed release could not validate the configuration in isolation."));
+        } else if (normal && (code == 86 || code == 87)) {
+            m_status->setText(tr("A new listener conflicts or its availability cannot be checked. No configuration was changed."));
+        } else if (normal && code == 80) {
+            m_status->setText(tr("Configuration metadata is unsupported or unsafe. Root-owned 0600 single-link files without extended attributes are required."));
+        } else if (normal && (code == 65 || code == 92)) {
+            m_systemDigest.clear();
+            m_status->setText(tr("A reviewed configuration, executable, or cache changed. Reopen the system configuration before retrying."));
+        } else {
+            m_systemDigest.clear();
+            m_status->setText(tr("The operation failed or was interrupted. Its outcome may be uncertain: inspect the system configuration, private backup, and .dns-control-panel-config.pending with an administrator before retrying."));
+        }
+        m_backup->setEnabled(!m_systemDigest.isEmpty());
+        m_apply->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+        m_restore->setEnabled(!m_systemDigest.isEmpty() && !m_archivePath.isEmpty());
+        process->deleteLater();
+    };
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finish(-1, false);
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [finish](int code, QProcess::ExitStatus status) { finish(code, status == QProcess::NormalExit); });
+    process->start(m_authorizationProgram, args);
+    timer->start(180000);
 }
 
 void ConfigDraftDialog::checkListeners()
@@ -503,7 +704,10 @@ bool ConfigDraftDialog::confirmDiscard()
 
 void ConfigDraftDialog::closeEvent(QCloseEvent *event)
 {
-    if (confirmDiscard())
+    if (m_loadingSample) {
+        m_status->setText(tr("Wait for the current authorized operation to finish before closing."));
+        event->ignore();
+    } else if (confirmDiscard())
         event->accept();
     else
         event->ignore();
@@ -511,7 +715,9 @@ void ConfigDraftDialog::closeEvent(QCloseEvent *event)
 
 void ConfigDraftDialog::reject()
 {
-    if (confirmDiscard())
+    if (m_loadingSample)
+        m_status->setText(tr("Wait for the current authorized operation to finish before closing."));
+    else if (confirmDiscard())
         QDialog::reject();
 }
 
@@ -545,6 +751,8 @@ void ConfigDraftDialog::openFile()
     m_archiveDigest.clear();
     m_systemDigest.clear();
     m_backup->setEnabled(false);
+    m_apply->setEnabled(false);
+    m_restore->setEnabled(false);
     m_source->setText(tr("Opened: %1").arg(path));
     m_status->setText(tr("File loaded. No changes applied."));
 }

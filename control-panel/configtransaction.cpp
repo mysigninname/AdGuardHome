@@ -197,6 +197,8 @@ ConfigTransaction::Result ConfigTransaction::apply(const QString &directory,
     if (::fsync(dir) != 0 || !matchesAt(dir, pendingName, original)
         || ::unlinkat(dir, pendingName, 0) != 0 || ::fsync(dir) != 0)
         return Result::RecoveryRequired;
+    if (!matchesAt(dir, configName, staged) || !matchesAt(dir, backupName, backup))
+        return Result::RecoveryRequired;
     return Result::Ok;
 }
 
@@ -222,7 +224,8 @@ ConfigTransaction::Result ConfigTransaction::restore(const QString &directory,
     if (!exchange(dir, configName, backupName))
         return Result::IoError;
     if (!matchesAt(dir, configName, backup) || !matchesAt(dir, backupName, original)
-        || ::fsync(dir) != 0)
+        || ::fsync(dir) != 0 || !matchesAt(dir, configName, backup)
+        || !matchesAt(dir, backupName, original))
         return Result::RecoveryRequired;
     return Result::Ok;
 }

@@ -25,6 +25,7 @@
 #include "archiveinspect.h"
 #include "configcompatibility.h"
 #include "configinputs.h"
+#include "configtransaction.h"
 #include "configvalidator.h"
 #include "dnscryptlisteners.h"
 #include "portcheck.h"
@@ -667,13 +668,14 @@ bool readSecureFile(const char *path, qint64 limit, QByteArray &contents)
         && contents.size() == info.st_size;
 }
 
-int readDnscryptConfig()
+int readDnscryptConfig(bool backup = false)
 {
     if (!secureDirectory("/") || !secureDirectory("/opt")
         || !secureDirectory("/opt/dnscrypt-proxy"))
         return 78;
     QByteArray contents;
-    if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, contents)
+    if (!readSecureFile(backup ? "/opt/dnscrypt-proxy/dnscrypt-proxy.toml.control-panel.backup"
+                               : "/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, contents)
         || contents.isEmpty())
         return 80;
     QStringDecoder decoder(QStringDecoder::Utf8);
@@ -738,6 +740,123 @@ bool fileDigest(const char *path, qint64 limit, QByteArray &digest)
         return false;
     digest = hash.result().toHex();
     return true;
+}
+
+bool readDraftSnapshot(const char *path, const char *expectedDigest, QByteArray &contents)
+{
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return false;
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return false;
+    }
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)
+        || info.st_size <= 0 || info.st_size > 1024 * 1024)
+        return false;
+    contents = file.read(1024 * 1024 + 1);
+    return file.error() == QFileDevice::NoError && contents.size() == info.st_size
+        && QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex() == expectedDigest;
+}
+
+int checkChangedListeners(const QByteArray &original, const QByteArray &replacement)
+{
+    QStringDecoder oldDecoder(QStringDecoder::Utf8), newDecoder(QStringDecoder::Utf8);
+    const QString oldText = oldDecoder.decode(original), newText = newDecoder.decode(replacement);
+    QList<DnscryptListener> oldListeners, newListeners;
+    QString error;
+    if (oldDecoder.hasError() || newDecoder.hasError() || oldText.contains(QChar::Null)
+        || newText.contains(QChar::Null) || !dnscryptListeners(oldText, &oldListeners, &error)
+        || !dnscryptListeners(newText, &newListeners, &error))
+        return 86;
+    for (const auto &listener : newListeners) {
+        bool unchangedTcp = false, unchangedUdp = false;
+        for (const auto &old : oldListeners) {
+            if (old.address == listener.address && old.port == listener.port) {
+                unchangedTcp |= old.tcp;
+                unchangedUdp |= old.udp;
+            }
+        }
+        const bool checkTcp = listener.tcp && !unchangedTcp;
+        const bool checkUdp = listener.udp && !unchangedUdp;
+        if (!checkTcp && !checkUdp)
+            continue;
+        const PortCheck ports = checkDnsPort(listener.address, listener.port);
+        if ((checkTcp && ports.tcp.state == PortState::InUse)
+            || (checkUdp && ports.udp.state == PortState::InUse))
+            return 87;
+        if ((checkTcp && ports.tcp.state != PortState::Available)
+            || (checkUdp && ports.udp.state != PortState::Available))
+            return 86;
+    }
+    return 0;
+}
+
+int updateDnscryptConfig(const char *archivePath, const char *archiveDigest,
+                         const char *currentDigest, const char *candidatePath,
+                         const char *candidateDigest, bool restore)
+{
+    if (!validDigest(archiveDigest) || !validDigest(currentDigest) || !validDigest(candidateDigest))
+        return 64;
+    if (!secureDirectory("/") || !secureDirectory("/opt") || !secureDirectory("/opt/dnscrypt-proxy"))
+        return 78;
+    constexpr const char *config = "/opt/dnscrypt-proxy/dnscrypt-proxy.toml";
+    constexpr const char *backup = "/opt/dnscrypt-proxy/dnscrypt-proxy.toml.control-panel.backup";
+    QByteArray original, candidate;
+    if (!readSecureFile(config, 1024 * 1024, original) || original.isEmpty()
+        || QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex() != currentDigest)
+        return 65;
+    if (restore) {
+        if (!readSecureFile(backup, 1024 * 1024, candidate) || candidate.isEmpty()
+            || QCryptographicHash::hash(candidate, QCryptographicHash::Sha256).toHex() != candidateDigest)
+            return 65;
+    } else if (!readDraftSnapshot(candidatePath, candidateDigest, candidate)) {
+        return 65;
+    }
+    std::vector<unsigned char> executable;
+    QString sample;
+    if (!extractExecutable(archivePath, archiveDigest, dnscryptName, executable, &sample))
+        return 88;
+    const QByteArray binary = QByteArray::fromRawData(
+        reinterpret_cast<const char *>(executable.data()), static_cast<qsizetype>(executable.size()));
+    const QByteArray binaryDigest = QCryptographicHash::hash(binary, QCryptographicHash::Sha256).toHex();
+    QByteArray installedDigest;
+    if (!fileDigest(executablePath(dnscryptName), 256LL * 1024 * 1024, installedDigest)
+        || installedDigest != binaryDigest)
+        return 88;
+    if (!ConfigCompatibility::matchesSample(candidate, sample.toUtf8())
+        || !ConfigCompatibility::hasSupportedInputs(candidate))
+        return 89;
+    QList<ConfigValidator::InputFile> files;
+    if (!ConfigInputs::snapshot(candidate, QStringLiteral("/opt/dnscrypt-proxy"), &files))
+        return 90;
+    if (!ConfigValidator::check(binary, candidate, files))
+        return 91;
+    const int ports = checkChangedListeners(original, candidate);
+    if (ports != 0)
+        return ports;
+    QByteArray now, nowDigest;
+    QList<ConfigValidator::InputFile> nowFiles;
+    if (!secureDirectory("/") || !secureDirectory("/opt") || !secureDirectory("/opt/dnscrypt-proxy")
+        || !fileDigest(executablePath(dnscryptName), 256LL * 1024 * 1024, nowDigest)
+        || nowDigest != binaryDigest || !readSecureFile(config, 1024 * 1024, now) || now != original
+        || !ConfigInputs::snapshot(candidate, QStringLiteral("/opt/dnscrypt-proxy"), &nowFiles)
+        || nowFiles != files)
+        return 92;
+    const auto result = restore
+        ? ConfigTransaction::restore(QStringLiteral("/opt/dnscrypt-proxy"), currentDigest, candidateDigest)
+        : ConfigTransaction::apply(QStringLiteral("/opt/dnscrypt-proxy"), currentDigest, candidate);
+    switch (result) {
+    case ConfigTransaction::Result::Ok: return 0;
+    case ConfigTransaction::Result::Stale: return 65;
+    case ConfigTransaction::Result::Unsafe: return 80;
+    case ConfigTransaction::Result::BackupConflict: return 81;
+    case ConfigTransaction::Result::IoError: return 73;
+    case ConfigTransaction::Result::RecoveryRequired: return 93;
+    }
+    return 73;
 }
 
 bool recordOwner(const char *init, const char *service, const QByteArray &expectedExecutable,
@@ -1245,11 +1364,25 @@ int main(int argc, char **argv)
             return lock.result();
         return readDnscryptConfig();
     }
+    if (argc == 2 && ::strcmp(argv[1], "read-dnscrypt-backup") == 0) {
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
+        return readDnscryptConfig(true);
+    }
     if (argc == 3 && ::strcmp(argv[1], "backup-dnscrypt-config") == 0) {
         OperationLock lock;
         if (lock.result() != 0)
             return lock.result();
         return backupDnscryptConfig(argv[2]);
+    }
+    if (argc == 7 && (::strcmp(argv[1], "apply-dnscrypt-config") == 0
+                       || ::strcmp(argv[1], "restore-dnscrypt-config") == 0)) {
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
+        return updateDnscryptConfig(argv[2], argv[3], argv[4], argv[5], argv[6],
+                                    ::strcmp(argv[1], "restore-dnscrypt-config") == 0);
     }
     if (argc == 6 && ::strcmp(argv[1], "install") == 0) {
         if (!validInit(argv[2]) || !validService(argv[3]) || !validDigest(argv[5]))

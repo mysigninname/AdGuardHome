@@ -322,8 +322,8 @@ If inputs change after files are written but before startup, the helper attempts
 to undo boot registration and remove its own executable, service definition and
 ownership record; a cleanup error requires manual recovery. A failure during
 registration or startup can leave boot registration and files in place; inspect
-the service manager before retrying. Applying and restoring an existing system
-configuration is not implemented.
+the service manager before retrying. Existing configurations can be applied
+and restored using the separate workflow below.
 
 The GUI requires confirmation and explains the destination, init system,
 service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system
@@ -379,9 +379,35 @@ apply edits or restart the service. **Back up opened system configuration**
 creates a root-owned, mode-0600
 `/opt/dnscrypt-proxy/dnscrypt-proxy.toml.control-panel.backup` if the system
 file still matches what was opened. It never overwrites an existing backup.
-The backup may contain secrets. Other administrators can change files outside
-the panel's operation lock. Applying or restoring an existing root-owned
-configuration is not implemented. Its Settings view groups active
+The backup may contain secrets.
+
+To apply or restore, use **Select and inspect archive** in the dnscrypt-proxy
+archive card, then **Open configuration sample from archive**. Open the system
+configuration in that same editor. **Apply system configuration** validates the reviewed draft using
+the selected archive's executable and sample; the executable must match the
+installed binary. The helper also enforces its supported-settings policy,
+snapshots required resolver caches and signatures, and runs an isolated
+offline `-check`. A digest match does not authenticate the archive or sample:
+review its signature status and provenance yourself. New listeners are checked
+for availability, but unchanged listener ownership is not established, and
+ports are not reserved. The helper rechecks the configuration, executable and
+caches immediately before the atomic replacement. Neither operation restarts
+the service.
+
+Apply creates a private backup or reuses one only if it matches the opened
+configuration; an older, different backup is never overwritten. **Review and
+restore backup** displays the backup before authorization, validates it the
+same way, and exchanges it with the current configuration so the prior active
+file becomes the backup. Both files must be root:root, mode 0600, regular
+single-link files without extended attributes or ACLs; unsupported metadata is
+rejected rather than changed. If another backup already exists, an
+administrator must safely preserve or remove it before a further apply. If an
+operation reports an uncertain outcome, inspect the live file, backup and
+`.dns-control-panel-config.pending` before retrying; do not delete recovery
+files without verifying their contents. Other administrators can change files
+outside the panel's operation lock, so the checks cannot eliminate all races.
+
+The Settings view groups active
 TOML values by table; double-click a value to edit it without rewriting other
 entries or comments. Values use TOML syntax and must retain their original
 type. Commented examples, values containing `#`, and unsupported entries must
