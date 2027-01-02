@@ -239,6 +239,8 @@ private slots:
     void openRcStatus();
     void sysvStatus();
     void serviceConfirmation();
+    void dnscryptCacheClear();
+    void adguardCacheClear();
     void adGuardConnection();
     void archiveInspection();
     void retainedDownloads();
@@ -837,6 +839,146 @@ void UiTest::sysvStatus()
     QCOMPARE(missingIndicator->property("serviceState").toString(), QStringLiteral("stopped"));
     QTest::qWait(800);
     QCOMPARE(indicator->property("indicatorColor").toString(), QStringLiteral("#da3633"));
+}
+
+void UiTest::dnscryptCacheClear()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const auto makeExecutable = [&](const QString &name, const QByteArray &contents) {
+        QFile file(directory.filePath(name));
+        if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
+            return false;
+        file.close();
+        return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    };
+    QVERIFY(makeExecutable(QStringLiteral("service"), "#!/bin/sh\nexit 0\n"));
+    QVERIFY(makeExecutable(QStringLiteral("dnscrypt-proxy"), "#!/bin/sh\nexit 0\n"));
+    QVERIFY(makeExecutable(QStringLiteral("helper"), "#!/bin/sh\nexit 0\n"));
+    QVERIFY(makeExecutable(QStringLiteral("authorize"),
+        QStringLiteral("#!/bin/sh\nprintf '%s\\n' \"$@\" > '%1'\n")
+            .arg(directory.filePath(QStringLiteral("action"))).toUtf8()));
+    ServiceBackend backend{InitSystem::SysVinit, directory.filePath(QStringLiteral("service")),
+                           directory.path(), directory.filePath(QStringLiteral("authorize"))};
+    backend.privilegedHelper = directory.filePath(QStringLiteral("helper"));
+    ServiceCard card(QStringLiteral("dnscrypt-proxy"), ServiceId::DnscryptProxy, backend);
+    auto *button = card.findChild<QPushButton *>(QStringLiteral("clearDnscryptCache"));
+    QVERIFY(button);
+    QTRY_VERIFY_WITH_TIMEOUT(button->isEnabled(), 7000);
+    QString warning;
+    QTimer::singleShot(0, [&warning] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (box) {
+            warning = box->text();
+            box->button(QMessageBox::No)->click();
+        }
+    });
+    button->click();
+    QVERIFY(warning.contains(QStringLiteral("interrupt DNS")));
+    QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("action"))));
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, &card, [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!box)
+            return;
+        if (auto *yes = box->button(QMessageBox::Yes))
+            yes->click();
+        else
+            box->accept();
+    });
+    closer.start(20);
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(directory.filePath(QStringLiteral("action"))), 7000);
+    QTRY_VERIFY_WITH_TIMEOUT(!card.isBusy(), 7000);
+    QFile action(directory.filePath(QStringLiteral("action")));
+    QVERIFY(action.open(QIODevice::ReadOnly));
+    QCOMPARE(action.readAll(), backend.privilegedHelper.toUtf8() + "\nsysvinit\nrestart\ndnscrypt-proxy\n");
+}
+
+void UiTest::adguardCacheClear()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QList<QByteArray> requests;
+    bool rejectAuthenticated = false;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        while (auto *socket = server.nextPendingConnection()) {
+            connect(socket, &QTcpSocket::readyRead, socket, [socket, &requests, &rejectAuthenticated] {
+                QByteArray data = socket->property("request").toByteArray() + socket->readAll();
+                socket->setProperty("request", data);
+                if (!data.contains("\r\n\r\n"))
+                    return;
+                requests.append(data);
+                const bool authenticated = data.toLower().contains("authorization: basic ");
+                socket->write(authenticated
+                    ? (rejectAuthenticated
+                           ? "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                           : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+                    : "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n"
+                      "Content-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            });
+        }
+    });
+    MainWindow window;
+    QLineEdit *address = nullptr;
+    for (auto *edit : window.findChildren<QLineEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("AdGuard Home interface address"))
+            address = edit;
+    }
+    QVERIFY(address);
+    address->setText(QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort()));
+    auto *button = window.findChild<QPushButton *>(QStringLiteral("clearAdGuardCache"));
+    auto *adguardTray = window.findChild<QAction *>(QStringLiteral("trayClearAdGuardCache"));
+    auto *dnscryptTray = window.findChild<QAction *>(QStringLiteral("trayClearDnscryptCache"));
+    QVERIFY(button && adguardTray && dnscryptTray);
+    bool confirmed = false;
+    bool finished = false;
+    QString resultTitle;
+    QTimer closer;
+    connect(&closer, &QTimer::timeout, &window, [&] {
+        if (auto *input = qobject_cast<QInputDialog *>(QApplication::activeModalWidget())) {
+            input->setTextValue(input->textEchoMode() == QLineEdit::Password
+                                    ? QStringLiteral("example-password") : QStringLiteral("example-user"));
+            input->accept();
+        } else if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            if (auto *yes = box->button(QMessageBox::Yes)) {
+                confirmed = true;
+                yes->click();
+            } else {
+                resultTitle = box->windowTitle();
+                finished = true;
+                box->accept();
+            }
+        }
+    });
+    closer.start(20);
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 7000);
+    QCOMPARE(resultTitle, QStringLiteral("Cache cleared"));
+    QVERIFY(confirmed);
+    QCOMPARE(requests.size(), 2);
+    QVERIFY(requests.first().startsWith("POST /control/cache_clear "));
+    QVERIFY(requests.last().contains("Authorization: Basic ZXhhbXBsZS11c2VyOmV4YW1wbGUtcGFzc3dvcmQ="));
+    QVERIFY(button->isEnabled());
+    finished = false;
+    adguardTray->trigger();
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 7000);
+    QCOMPARE(resultTitle, QStringLiteral("Cache cleared"));
+    QCOMPARE(requests.size(), 4);
+    finished = false;
+    rejectAuthenticated = true;
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 7000);
+    QCOMPARE(resultTitle, QStringLiteral("Cache clear not confirmed"));
+    QVERIFY(button->isEnabled());
+    finished = false;
+    address->setText(QStringLiteral("http://localhost:%1").arg(server.serverPort()));
+    button->click();
+    QTRY_VERIFY_WITH_TIMEOUT(finished, 7000);
+    QCOMPARE(resultTitle, QStringLiteral("Cache not cleared"));
+    QCOMPARE(requests.size(), 7);
+    QVERIFY(!requests.last().toLower().contains("authorization:"));
 }
 
 void UiTest::serviceConfirmation()

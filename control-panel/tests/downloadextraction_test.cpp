@@ -53,6 +53,15 @@ void DownloadExtractionTest::extractsAndRejectsChangedArchive()
     QVERIFY(!rejected.first().at(0).toBool());
     QVERIFY(extracted.open(QIODevice::ReadOnly));
     QCOMPARE(extracted.readAll(), bytes);
+    extracted.close();
+
+    auto *duplicate = new DownloadExtraction(archivePath, digest, directory.path());
+    QSignalSpy refused(duplicate, &DownloadExtraction::finished);
+    duplicate->start();
+    QTRY_COMPARE_WITH_TIMEOUT(refused.size(), 1, 15000);
+    QVERIFY(!refused.first().at(0).toBool());
+    QVERIFY(extracted.open(QIODevice::ReadOnly));
+    QCOMPARE(extracted.readAll(), bytes);
 }
 
 void DownloadExtractionTest::privateDirectory()

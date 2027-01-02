@@ -101,6 +101,22 @@ intended listener is dual-stack. A successful result is only a snapshot, not a
 reservation: another process can take the port immediately afterward. This
 preview cannot guarantee that port checks remain valid when services change.
 
+## Clearing DNS caches
+
+The AdGuard Home and dnscrypt-proxy pages each offer **Clear DNS cache**;
+the same actions are available from the system tray menu. AdGuard Home's
+action sends a request to `/control/cache_clear` at the configured web
+interface address and reports whether the API confirmed it. If needed, enter
+your AdGuard Home credentials; they are not saved. Credentials are only sent
+over HTTPS or to a numeric loopback address such as `127.0.0.1`, and redirects
+are not followed.
+
+The dnscrypt-proxy action clears its in-memory DNS cache by restarting the
+running service, after confirmation and authorization. This can temporarily
+interrupt DNS. Neither action clears the other service's cache or deletes
+dnscrypt-proxy resolver list files. A successful restart request does not
+guarantee the service is running; check the service indicator.
+
 ## Checking releases
 
 Choose an installed executable to check its reported version offline. After

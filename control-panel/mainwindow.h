@@ -28,6 +28,8 @@ private:
     void openAdGuard();
     void saveAdGuardAddress();
     void checkAdGuard();
+    void clearAdGuardCache();
+    void sendAdGuardCacheClear(const QUrl &url, const QByteArray &authorization = {});
     void showFromTray();
     QUrl adGuardAddress() const;
 
@@ -38,9 +40,11 @@ private:
     QLineEdit *m_address;
     QLabel *m_connectionStatus;
     QPushButton *m_checkConnection;
+    QPushButton *m_clearAdGuardCache;
     QNetworkAccessManager *m_network;
     QAction *m_closeToTray;
     QSystemTrayIcon *m_tray;
     bool m_hiddenToTray = false;
     bool m_quitting = false;
+    bool m_clearingAdGuardCache = false;
 };

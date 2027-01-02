@@ -23,6 +23,8 @@
 #include <QDir>
 #include <QFormLayout>
 #include <QIcon>
+#include <QHostAddress>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -49,6 +51,7 @@ MainWindow::MainWindow(QWidget *parent)
       m_systemStyle(QApplication::style()->objectName()), m_address(new QLineEdit(this)),
       m_connectionStatus(new QLabel(tr("Connection not checked."), this)),
       m_checkConnection(new QPushButton(tr("Check connection"), this)),
+      m_clearAdGuardCache(new QPushButton(tr("Clear AdGuard Home DNS cache…"), this)),
       m_network(new QNetworkAccessManager(this))
 {
     m_network->setProxy(QNetworkProxy::NoProxy);
@@ -119,6 +122,9 @@ MainWindow::MainWindow(QWidget *parent)
     auto *adguard = new ServiceCard(tr("AdGuard Home"), ServiceId::AdGuardHome, detectedBackend, content);
     auto *dnscrypt = new ServiceCard(tr("dnscrypt-proxy"), ServiceId::DnscryptProxy, detectedBackend, content);
     adguardLayout->addWidget(adguard);
+    m_clearAdGuardCache->setObjectName(QStringLiteral("clearAdGuardCache"));
+    adguardLayout->addWidget(m_clearAdGuardCache);
+    connect(m_clearAdGuardCache, &QPushButton::clicked, this, &MainWindow::clearAdGuardCache);
     dnscryptLayout->addWidget(dnscrypt);
     overviewLayout->addWidget(new PortCheckCard(content));
     auto *adguardArchive = new ArchiveCard(tr("Offline: install from a local archive"), ServiceId::AdGuardHome, content);
@@ -394,6 +400,19 @@ MainWindow::MainWindow(QWidget *parent)
     connect(m_address, &QLineEdit::textChanged, this, updateUrl);
     updateUrl();
     trayMenu->addSeparator();
+    auto *clearAdguardAction = trayMenu->addAction(tr("Clear AdGuard Home DNS cache…"));
+    clearAdguardAction->setObjectName(QStringLiteral("trayClearAdGuardCache"));
+    connect(clearAdguardAction, &QAction::triggered, this, [this] {
+        showFromTray();
+        clearAdGuardCache();
+    });
+    auto *clearDnscryptAction = trayMenu->addAction(tr("Clear dnscrypt-proxy DNS cache…"));
+    clearDnscryptAction->setObjectName(QStringLiteral("trayClearDnscryptCache"));
+    connect(clearDnscryptAction, &QAction::triggered, this, [this, dnscrypt] {
+        showFromTray();
+        dnscrypt->clearDnsCache();
+    });
+    trayMenu->addSeparator();
     auto *quitAction = trayMenu->addAction(tr("Quit DNS Control Panel"));
     quitAction->setObjectName(QStringLiteral("trayQuit"));
     connect(quitAction, &QAction::triggered, this, [this] {
@@ -621,6 +640,95 @@ QUrl MainWindow::adGuardAddress() const
         || url.host().isEmpty() || !url.userInfo().isEmpty() || url.hasQuery())
         return {};
     return url;
+}
+
+void MainWindow::clearAdGuardCache()
+{
+    if (m_clearingAdGuardCache)
+        return;
+    QUrl url = adGuardAddress();
+    if (url.isEmpty()) {
+        QMessageBox::warning(this, tr("Cache not cleared"),
+                             tr("Enter a valid AdGuard Home address on the Start here page."));
+        return;
+    }
+    url.setFragment({});
+    QString path = url.path();
+    if (!path.endsWith(QLatin1Char('/')))
+        path.append(QLatin1Char('/'));
+    url.setPath(path + QStringLiteral("control/cache_clear"));
+    if (QMessageBox::question(this, tr("Clear AdGuard Home DNS cache"),
+                              tr("Clear the DNS cache at %1? This does not clear other services' caches.")
+                                  .arg(url.toString()),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+    m_clearingAdGuardCache = true;
+    m_clearAdGuardCache->setEnabled(false);
+    sendAdGuardCacheClear(url);
+}
+
+void MainWindow::sendAdGuardCacheClear(const QUrl &url, const QByteArray &authorization)
+{
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::AuthenticationReuseAttribute, QNetworkRequest::Manual);
+    if (!authorization.isEmpty())
+        request.setRawHeader("Authorization", authorization);
+    auto *reply = m_network->post(request, QByteArray());
+    auto *timer = new QTimer(reply);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, reply, &QNetworkReply::abort);
+    connect(reply, &QNetworkReply::readyRead, reply, [reply] {
+        if (reply->bytesAvailable() > 4096)
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, authenticated = !authorization.isEmpty()] {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray body = reply->read(4097);
+        const bool ok = reply->error() == QNetworkReply::NoError && status == 200
+            && body.trimmed() == QByteArrayLiteral("OK");
+        reply->deleteLater();
+        if (status == 401 && !authenticated) {
+            QHostAddress host;
+            const bool local = host.setAddress(url.host()) && host.isLoopback();
+            if (url.scheme() != QLatin1String("https") && !local) {
+                m_clearingAdGuardCache = false;
+                m_clearAdGuardCache->setEnabled(true);
+                QMessageBox::warning(this, tr("Cache not cleared"),
+                                     tr("Credentials are only sent over HTTPS or to a numeric loopback "
+                                        "address such as 127.0.0.1."));
+                return;
+            }
+            bool accepted = false;
+            const QString username = QInputDialog::getText(this, tr("AdGuard Home sign-in"),
+                tr("Username for %1:").arg(url.host()), QLineEdit::Normal, {}, &accepted);
+            if (accepted && !username.isEmpty() && !username.contains(QLatin1Char(':'))) {
+                const QString password = QInputDialog::getText(this, tr("AdGuard Home sign-in"),
+                    tr("Password:"), QLineEdit::Password, {}, &accepted);
+                if (accepted) {
+                    sendAdGuardCacheClear(url, QByteArrayLiteral("Basic ")
+                        + (username.toUtf8() + ':' + password.toUtf8()).toBase64());
+                    return;
+                }
+            }
+            m_clearingAdGuardCache = false;
+            m_clearAdGuardCache->setEnabled(true);
+            QMessageBox::information(this, tr("Cache not cleared"), tr("Sign-in was cancelled or invalid."));
+            return;
+        }
+        m_clearingAdGuardCache = false;
+        m_clearAdGuardCache->setEnabled(true);
+        if (ok)
+            QMessageBox::information(this, tr("Cache cleared"), tr("AdGuard Home reported its DNS cache was cleared."));
+        else
+            QMessageBox::warning(this, tr("Cache clear not confirmed"),
+                                 tr("AdGuard Home did not confirm the cache clear (HTTP status %1). "
+                                    "Check the address, credentials and connection. The operation may have occurred.")
+                                     .arg(status));
+    });
+    timer->start(10000);
 }
 
 void MainWindow::checkAdGuard()

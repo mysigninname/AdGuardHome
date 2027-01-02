@@ -20,11 +20,12 @@ public:
                 QWidget *parent = nullptr);
     bool isBusy() const;
     void setBackend(const ServiceBackend &backend);
+    void clearDnsCache();
 
 private:
     void refresh();
     void startStatus();
-    void runAction(ServiceAction action);
+    void runAction(ServiceAction action, bool clearCache = false);
     void runUninstall();
     void showLogs();
     void finishStatus(QProcess *process, bool started);
@@ -40,6 +41,7 @@ private:
     QPushButton *m_refresh;
     QPushButton *m_logs;
     QPushButton *m_uninstall;
+    QPushButton *m_clearCache;
     QTimer *m_timer;
     bool m_busy = false;
     bool m_available = false;

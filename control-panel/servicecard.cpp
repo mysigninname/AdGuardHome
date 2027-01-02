@@ -23,7 +23,8 @@ ServiceCard::ServiceCard(const QString &name, ServiceId service, const ServiceBa
       m_restart(new QPushButton(tr("Restart"), this)),
       m_refresh(new QPushButton(tr("Refresh"), this)),
       m_logs(new QPushButton(tr("View logs…"), this)),
-      m_uninstall(new QPushButton(tr("Uninstall…"), this)), m_timer(new QTimer(this))
+      m_uninstall(new QPushButton(tr("Uninstall…"), this)),
+      m_clearCache(new QPushButton(tr("Clear DNS cache…"), this)), m_timer(new QTimer(this))
 {
     auto *layout = new QVBoxLayout(this);
     m_status->setWordWrap(true);
@@ -56,6 +57,14 @@ ServiceCard::ServiceCard(const QString &name, ServiceId service, const ServiceBa
     buttons->addWidget(m_uninstall);
     buttons->addStretch();
     layout->addLayout(buttons);
+    if (m_service == ServiceId::DnscryptProxy) {
+        m_clearCache->setObjectName(QStringLiteral("clearDnscryptCache"));
+        m_clearCache->setToolTip(tr("Restarts dnscrypt-proxy to clear its in-memory DNS cache."));
+        layout->addWidget(m_clearCache);
+        connect(m_clearCache, &QPushButton::clicked, this, &ServiceCard::clearDnsCache);
+    } else {
+        m_clearCache->hide();
+    }
 
     connect(m_start, &QPushButton::clicked, this, [this] { runAction(ServiceAction::Start); });
     connect(m_stop, &QPushButton::clicked, this, [this] { runAction(ServiceAction::Stop); });
@@ -95,6 +104,8 @@ void ServiceCard::setBusy(bool busy)
     m_logs->setEnabled(!busy);
     m_uninstall->setEnabled(!busy && m_available);
     m_refresh->setEnabled(!busy);
+    m_clearCache->setEnabled(!busy && m_available
+                             && (m_state == QLatin1String("running") || m_state == QLatin1String("active")));
     updateIndicator();
 }
 
@@ -469,7 +480,17 @@ void ServiceCard::runUninstall()
     process->start(m_backend.authorizationProgram, arguments);
 }
 
-void ServiceCard::runAction(ServiceAction action)
+void ServiceCard::clearDnsCache()
+{
+    if (m_busy || !m_available || (m_state != QLatin1String("running") && m_state != QLatin1String("active"))) {
+        QMessageBox::information(this, tr("Cache not cleared"),
+                                 tr("dnscrypt-proxy must be running and its service status available."));
+        return;
+    }
+    runAction(ServiceAction::Restart, true);
+}
+
+void ServiceCard::runAction(ServiceAction action, bool clearCache)
 {
     if (m_busy || !m_available)
         return;
@@ -488,7 +509,10 @@ void ServiceCard::runAction(ServiceAction action)
     }
     if (actionText.isEmpty())
         return;
-    QString explanation = tr("Request authorization to %1 %2?\n\n"
+    QString explanation = clearCache
+        ? tr("Restart dnscrypt-proxy to clear its in-memory DNS cache?\n\n"
+             "This requires authorization and may interrupt DNS. Resolver list files are not deleted.")
+        : tr("Request authorization to %1 %2?\n\n"
                                    "If the services are linked, stopping or restarting either "
                                    "service may interrupt DNS resolution.")
                                     .arg(actionText, title());
@@ -513,7 +537,7 @@ void ServiceCard::runAction(ServiceAction action)
         refresh();
     });
     connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
-            [this, process](int code, QProcess::ExitStatus status) {
+            [this, process, clearCache](int code, QProcess::ExitStatus status) {
         process->deleteLater();
         setBusy(false);
         if (status == QProcess::NormalExit && (code == 84 || code == 85)) {
@@ -533,6 +557,10 @@ void ServiceCard::runAction(ServiceAction action)
             QMessageBox::warning(this, tr("Action failed"),
                                  tr("The service action failed. Check the service logs and your "
                                     "system's service manager, then try again."));
+        } else if (clearCache) {
+            QMessageBox::information(this, tr("Cache clear requested"),
+                                     tr("The service manager reported a successful restart. "
+                                        "Check the service status to confirm dnscrypt-proxy is running."));
         }
         refresh();
     });
