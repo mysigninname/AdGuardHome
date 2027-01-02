@@ -584,8 +584,8 @@ void ReleaseCard::update()
         return;
     if (m_dnscrypt) {
         QMessageBox::warning(this, tr("dnscrypt-proxy installation unavailable"),
-                             tr("Installation is blocked because validation against the exact release "
-                                "executable and system configuration is not yet available. "
+                             tr("Installation is blocked because validated inputs cannot yet be "
+                                "bound safely through installation and startup. "
                                 "A manual draft check does not authorize installation."));
         return;
     }
@@ -667,13 +667,21 @@ void ReleaseCard::update()
                                  "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
         } else if (status == QProcess::NormalExit && code == 88) {
-            m_result->setText(tr("Installation stopped before changing system files: validation "
-                                 "against the exact release executable and system configuration "
-                                 "is not yet available."));
+            m_result->setText(tr("Installation stopped before changing system files: validated inputs "
+                                 "cannot yet be bound safely through installation and startup."));
         } else if (status == QProcess::NormalExit && code == 89) {
             m_result->setText(tr("Installation stopped before changing system files: the configuration "
                                  "contains settings or value types not demonstrated by the selected "
                                  "release's active sample, or could not be read."));
+        } else if (status == QProcess::NormalExit && code == 90) {
+            m_result->setText(tr("Installation stopped: required resolver caches or signatures are missing "
+                                 "or cannot be safely read. Nothing was installed."));
+        } else if (status == QProcess::NormalExit && code == 91) {
+            m_result->setText(tr("Installation stopped: the release could not check this configuration "
+                                 "in isolation. Check the configuration, resolver caches, and sandbox support."));
+        } else if (status == QProcess::NormalExit && code == 92) {
+            m_result->setText(tr("Installation stopped: the configuration or its resolver caches changed "
+                                 "during validation. Review them before retrying."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

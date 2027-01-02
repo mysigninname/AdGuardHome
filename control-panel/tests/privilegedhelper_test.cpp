@@ -26,6 +26,7 @@ private slots:
     void uninstallFailuresPreserveRemainingFiles();
     void archiveSnapshot();
     void installPreflight();
+    void installReleaseValidation();
     void installCreatesMissingOpt();
     void installCollisions();
     void nonSystemdPrerequisites();
@@ -33,6 +34,67 @@ private slots:
     void ownedUninstallNonSystemd();
     void operationLock();
 };
+
+void PrivilegedHelperTest::installReleaseValidation()
+{
+    const QString archivePath = qEnvironmentVariable("DNS_TEST_DNSCRYPT_ARCHIVE");
+    const QString samplePath = qEnvironmentVariable("DNS_TEST_DNSCRYPT_SAMPLE");
+    const QString cacheDirectory = qEnvironmentVariable("DNS_TEST_DNSCRYPT_CACHE_DIR");
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (archivePath.isEmpty() || samplePath.isEmpty() || cacheDirectory.isEmpty()
+        || geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo(QStringLiteral("/usr/bin/setpriv")).isExecutable())
+        QSKIP("Root, Bubblewrap, setpriv, and the official release fixtures are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The official fixture is an x86-64 executable.");
+    const QStringList namespaces{QStringLiteral("--unshare-net"), QStringLiteral("--unshare-ipc"),
+                                 QStringLiteral("--unshare-uts"),
+                                 QStringLiteral("--ro-bind"), QStringLiteral("/"), QStringLiteral("/"),
+                                 QStringLiteral("--bind"), QStringLiteral("/proc"), QStringLiteral("/proc"),
+                                 QStringLiteral("--dev"), QStringLiteral("/dev")};
+    QStringList probe = namespaces;
+    probe << QStringLiteral("--") << QStringLiteral("/usr/bin/setpriv")
+          << QStringLiteral("--reuid=nobody") << QStringLiteral("--regid=nogroup")
+          << QStringLiteral("--clear-groups") << bwrap << QStringLiteral("--unshare-all")
+          << QStringLiteral("--ro-bind") << QStringLiteral("/") << QStringLiteral("/")
+          << QStringLiteral("--proc") << QStringLiteral("/proc")
+          << QStringLiteral("--") << QStringLiteral("/bin/true");
+    if (QProcess::execute(bwrap, probe) != 0)
+        QSKIP("Nested unprivileged Bubblewrap namespaces are unavailable.");
+    QFile archive(archivePath);
+    QVERIFY(archive.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(archive.readAll(), QCryptographicHash::Sha256).toHex());
+    const QString helper = QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /opt/dnscrypt-proxy /etc/systemd/system; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "for n in public-resolvers.md public-resolvers.md.minisig2 relays.md relays.md.minisig2; "
+        "do cp \"$5/$n\" \"/opt/dnscrypt-proxy/$n\"; chmod 644 \"/opt/dnscrypt-proxy/$n\"; done; "
+        "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 88; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "rm /opt/dnscrypt-proxy/relays.md.minisig2; "
+        "set +e; \"$1\" install systemd dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 90; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy");
+    QStringList args = namespaces;
+    args << QStringLiteral("--tmpfs") << QStringLiteral("/opt")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/run")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/tmp")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/etc")
+         << QStringLiteral("--ro-bind") << QStringLiteral("/etc/passwd") << QStringLiteral("/etc/passwd")
+         << QStringLiteral("--ro-bind") << QStringLiteral("/etc/group") << QStringLiteral("/etc/group")
+         << QStringLiteral("--ro-bind") << QStringLiteral("/bin/true") << QStringLiteral("/usr/bin/systemctl")
+         << QStringLiteral("--") << QStringLiteral("/bin/sh") << QStringLiteral("-c") << script
+         << QStringLiteral("sh") << helper << archivePath << digest << samplePath << cacheDirectory;
+    QProcess process;
+    process.start(bwrap, args);
+    QVERIFY2(process.waitForFinished(120000), "Isolated release validation did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
 
 void PrivilegedHelperTest::readDnscryptConfig()
 {
@@ -376,7 +438,7 @@ void PrivilegedHelperTest::installPreflight()
     QCOMPARE(config.write(contents), qint64(contents.size()));
     config.close();
     QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
-                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 88);
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 91);
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/.dns-control-panel-owner")));
     const QString missingSample = directory.filePath(QStringLiteral("missing-sample.tar.gz"));
@@ -613,7 +675,7 @@ void PrivilegedHelperTest::ownedUninstall()
         "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
         "printf \"listen_addresses = ['127.0.0.1:5353']\\n\" > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; : > /etc/manager.log; "
         "set +e; \"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
-        "code=$?; set -e; test \"$code\" -eq 88; "
+        "code=$?; set -e; test \"$code\" -eq 91; "
         "test ! -s /etc/manager.log; "
         "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
         "test ! -e /etc/systemd/system/dnscrypt-proxy.service; "

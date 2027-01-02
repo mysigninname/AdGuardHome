@@ -24,6 +24,8 @@
 
 #include "archiveinspect.h"
 #include "configcompatibility.h"
+#include "configinputs.h"
+#include "configvalidator.h"
 #include "dnscryptlisteners.h"
 #include "portcheck.h"
 #include "signatureverify.h"
@@ -999,7 +1001,21 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
     if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, configuration)
         || !ConfigCompatibility::matchesSample(configuration, sample.toUtf8()))
         return 89;
-    // Fail closed until isolated validation binds this configuration to this executable.
+    QList<ConfigValidator::InputFile> files;
+    if (!ConfigInputs::snapshot(configuration, QStringLiteral("/opt/dnscrypt-proxy"), &files))
+        return 90;
+    const QByteArray binary = QByteArray::fromRawData(
+        reinterpret_cast<const char *>(executable.data()), static_cast<qsizetype>(executable.size()));
+    if (!ConfigValidator::check(binary, configuration, files))
+        return 91;
+    QByteArray current;
+    QList<ConfigValidator::InputFile> currentFiles;
+    if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, current)
+        || current != configuration
+        || !ConfigInputs::snapshot(current, QStringLiteral("/opt/dnscrypt-proxy"), &currentFiles)
+        || currentFiles != files)
+        return 92;
+    // Fail closed until validated inputs remain bound through installation and startup.
     constexpr bool versionMatchedValidationAvailable = false;
     if (!versionMatchedValidationAvailable)
         return 88;

@@ -176,10 +176,16 @@ against the system configuration and refuses conflicts or uncheckable listeners.
 It also rejects configuration shapes not demonstrated by the active settings in
 the inspected archive's sample. This conservative comparison can reject valid
 settings that appear only in comments or in empty example arrays; it is not
-proof that a setting or its value is valid.
-Checks do not reserve ports, identify every possible listener, or validate the
-configuration against the selected release. Ports and configuration may change
-after a check. Version-matched installation validation is not implemented.
+proof that a setting or its value is valid. The helper also runs the matching
+archive executable against private snapshots of the system configuration and
+resolver caches in an isolated offline sandbox, then checks that those inputs
+have not changed. The required cache files and their `.minisig2` signatures
+must already exist in `/opt/dnscrypt-proxy`, be root-owned, world-readable,
+and not group- or world-writable; symlinks, hard links and access ACLs are
+rejected. Missing or unsupported inputs fail the check.
+Checks do not reserve ports or identify every possible listener. The helper
+cannot yet ensure that validated inputs remain unchanged through installation
+and service startup, so installation remains blocked.
 
 ## Reviewing optional local integration
 
@@ -306,10 +312,10 @@ It does not detect service aliases, alternate unit directories, differently
 named services, or a running server without one of the checked files.
 
 **dnscrypt-proxy installation is currently blocked.** The helper refuses it
-before writing installed files because it cannot yet validate the exact system
-configuration against the executable being installed. A successful manual
-draft check does not bypass this restriction. AdGuard Home installation is
-unaffected.
+before writing installed files because it cannot yet bind validated inputs
+through installation and startup, or account for all external dependencies.
+A successful preflight or manual draft check does not bypass this restriction.
+AdGuard Home installation is unaffected.
 
 The GUI requires confirmation and explains the destination, init system,
 service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system

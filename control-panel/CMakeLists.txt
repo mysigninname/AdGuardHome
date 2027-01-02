@@ -73,6 +73,7 @@ add_executable(dns-config-sandbox configcheck_sandbox.cpp configcheckfilter.cpp 
 
 add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h
     signatureverify.cpp signatureverify.h trustedkeys.qrc configcompatibility.cpp configcompatibility.h
+    configinputs.cpp configinputs.h configvalidator.cpp configvalidator.h
     portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h configcheckfilter.cpp configcheckfilter.h)
 target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB tomlplusplus::tomlplusplus)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
