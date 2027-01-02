@@ -308,9 +308,9 @@ void PrivilegedHelperTest::installPreflight()
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     ::close(fd);
     QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
-                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 0);
-    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
-                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 81);
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 88);
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/.dns-control-panel-owner")));
     QVERIFY(config.open(QIODevice::ReadOnly));
     QCOMPARE(config.readAll(), contents);
     config.close();
@@ -481,7 +481,7 @@ void PrivilegedHelperTest::ownedUninstall()
                                    "printf '%s\\n' \"$1\" >> /etc/manager.log\n"
                                    "if [ \"$1\" = stop ] && [ -f /etc/fail-stop ]; then exit 1; fi\n"
                                    "if [ \"$1\" = enable ] && [ -f /etc/sabotage-record ]; then "
-                                   "printf invalid > /opt/dnscrypt-proxy/.dns-control-panel-owner; fi\n"
+                                   "printf invalid > /opt/AdGuardHome/.dns-control-panel-owner; fi\n"
                                    "exit 0\n");
     QCOMPARE(manager.write(managerScript), qint64(managerScript.size()));
     manager.close();
@@ -517,18 +517,28 @@ void PrivilegedHelperTest::ownedUninstall()
         "test ! -e /opt/AdGuardHome/AdGuardHome; test ! -e /etc/systemd/system/AdGuardHome.service; "
         "test ! -e /opt/AdGuardHome/.dns-control-panel-owner; test -f /opt/AdGuardHome/conf/keep; "
         "test \"$(cat /opt/AdGuardHome/AdGuardHome.control-panel.backup)\" = backup; "
-        "\"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
+        "printf executable > /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "printf unit > /etc/systemd/system/dnscrypt-proxy.service; "
+        "exehash=$(sha256sum /opt/dnscrypt-proxy/dnscrypt-proxy); exehash=${exehash%% *}; "
+        "unithash=$(sha256sum /etc/systemd/system/dnscrypt-proxy.service); unithash=${unithash%% *}; "
+        "printf 'dns-control-panel-v1\\nsystemd\\ndnscrypt-proxy\\n%s\\n%s\\n' \"$exehash\" \"$unithash\" "
+        "> /opt/dnscrypt-proxy/.dns-control-panel-owner; chmod 600 /opt/dnscrypt-proxy/.dns-control-panel-owner; "
         "\"$1\" uninstall systemd dnscrypt-proxy delete-config; "
         "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
         "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
         "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
-        "printf \"listen_addresses = ['127.0.0.1:5353']\\n\" > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; touch /etc/sabotage-record; "
+        "printf \"listen_addresses = ['127.0.0.1:5353']\\n\" > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; : > /etc/manager.log; "
         "set +e; \"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 88; "
+        "test ! -s /etc/manager.log; "
+        "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test ! -e /etc/systemd/system/dnscrypt-proxy.service; "
+        "rm /opt/AdGuardHome/AdGuardHome.control-panel.backup; "
+        "touch /etc/sabotage-record; set +e; \"$1\" install systemd AdGuardHome /tmp/adguard.tar.gz \"$2\"; "
         "code=$?; set -e; test \"$code\" -eq 83; "
-        ": > /etc/manager.log; set +e; \"$1\" uninstall systemd dnscrypt-proxy keep-config; "
+        ": > /etc/manager.log; set +e; \"$1\" uninstall systemd AdGuardHome keep-config; "
         "code=$?; set -e; test \"$code\" -eq 82; test ! -s /etc/manager.log; "
-        "test -f /opt/dnscrypt-proxy/dnscrypt-proxy; "
-        "test -f /etc/systemd/system/dnscrypt-proxy.service");
+        "test -f /opt/AdGuardHome/AdGuardHome; test -f /etc/systemd/system/AdGuardHome.service");
     QProcess process;
     process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
                          QStringLiteral("/"), QStringLiteral("/"),

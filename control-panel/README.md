@@ -301,6 +301,12 @@ space, or guarantee ports are available. It is not a safety guarantee.
 It does not detect service aliases, alternate unit directories, differently
 named services, or a running server without one of the checked files.
 
+**dnscrypt-proxy installation is currently blocked.** The helper refuses it
+before writing installed files because it cannot yet validate the exact system
+configuration against the executable being installed. A successful manual
+draft check does not bypass this restriction. AdGuard Home installation is
+unaffected.
+
 The GUI requires confirmation and explains the destination, init system,
 service, boot enablement, and 127.0.0.1:53 TCP/UDP snapshot. It makes no system
 DNS or firewall change. A CPU mismatch disables installation. Unverified

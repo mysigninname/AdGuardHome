@@ -575,6 +575,13 @@ void ReleaseCard::update()
 {
     if (!m_downloadReady || m_tempArchive.isEmpty())
         return;
+    if (m_dnscrypt) {
+        QMessageBox::warning(this, tr("dnscrypt-proxy installation unavailable"),
+                             tr("Installation is blocked because validation against the exact release "
+                                "executable and system configuration is not yet available. "
+                                "A manual draft check does not authorize installation."));
+        return;
+    }
     if (m_backend.init == InitSystem::Unknown) {
         QMessageBox::warning(this, tr("Service manager unavailable"),
                              tr("Identify a supported active service manager before installing an update."));
@@ -652,6 +659,10 @@ void ReleaseCard::update()
                                  "This preview cannot safely update or take over an existing installation. "
                                  "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
+        } else if (status == QProcess::NormalExit && code == 88) {
+            m_result->setText(tr("Installation stopped before changing system files: validation "
+                                 "against the exact release executable and system configuration "
+                                 "is not yet available."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

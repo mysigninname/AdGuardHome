@@ -1076,6 +1076,24 @@ void UiTest::archiveInspection()
 
     ServiceBackend backend{InitSystem::Systemd, QStringLiteral("/bin/true")};
     backend.authorizationProgram = QStringLiteral("/bin/true");
+    dnscrypt.setBackend(backend);
+    QPushButton *dnsInstall = nullptr;
+    for (auto *button : dnscrypt.findChildren<QPushButton *>()) {
+        if (button->text().startsWith(QStringLiteral("Install inspected archive")))
+            dnsInstall = button;
+    }
+    QVERIFY(dnsInstall && dnsInstall->isEnabled());
+    QString blocked;
+    QTimer::singleShot(0, [&blocked] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (dialog) {
+            blocked = dialog->text();
+            dialog->accept();
+        }
+    });
+    dnsInstall->click();
+    QVERIFY(blocked.contains(QStringLiteral("Installation is blocked")));
+    QVERIFY(blocked.contains(QStringLiteral("manual draft check")));
     card.setBackend(backend);
     QPushButton *install = nullptr;
     for (auto *button : card.findChildren<QPushButton *>()) {

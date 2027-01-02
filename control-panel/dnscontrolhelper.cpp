@@ -952,6 +952,10 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
     const int listenerStatus = checkDnscryptListeners();
     if (listenerStatus != 0)
         return listenerStatus;
+    // Fail closed until isolated validation binds this configuration to this executable.
+    constexpr bool versionMatchedValidationAvailable = false;
+    if (!versionMatchedValidationAvailable)
+        return 88;
     if (!secureDirectory("/") || !mkdirFixed("/opt", 0755) || !secureDirectory("/opt"))
         return 78;
     if (!mkdirFixed("/opt/dnscrypt-proxy", 0755))

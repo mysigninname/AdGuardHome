@@ -201,6 +201,13 @@ void ArchiveCard::install()
 {
     if (!m_canInstall || m_selectedPath.isEmpty())
         return;
+    if (m_service == ServiceId::DnscryptProxy) {
+        QMessageBox::warning(this, tr("dnscrypt-proxy installation unavailable"),
+                             tr("Installation is blocked because validation against the exact release "
+                                "executable and system configuration is not yet available. "
+                                "A manual draft check does not authorize installation."));
+        return;
+    }
     if (m_backend.init == InitSystem::Unknown) {
         QMessageBox::warning(this, tr("Service manager unavailable"),
                              tr("A supported service manager could not be identified. "
@@ -320,6 +327,10 @@ void ArchiveCard::install()
                                  "before making changes; if AdGuard Home uses port 53, keep it there "
                                  "and choose a different dnscrypt-proxy port, then update the integration "
                                  "upstream to match. Do not stop a service without checking its role."));
+        } else if (status == QProcess::NormalExit && code == 88) {
+            m_report->setText(tr("Installation stopped before changing system files: validation "
+                                 "against the exact release executable and system configuration "
+                                 "is not yet available."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_report->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "
