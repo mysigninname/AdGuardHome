@@ -372,6 +372,12 @@ not support the check.
 
 ## Editing an offline configuration draft
 
+The **Settings** view opens on an **Essentials** tab of commonly changed
+options; those not set in the file are shown greyed out and must be added in
+**Raw TOML**. On/off values have switches that change only `true` or `false`.
+Each setting has a description: a short built-in one on Essentials, otherwise
+the comment above it in the file.
+
 The editor's buttons are grouped into **Open**, **Check and save** and **Update
 the system** steps. **Help** (F1 for Getting started) explains the workflow,
 tabs and safety notes, and hovering over a tab or workflow button shows a short

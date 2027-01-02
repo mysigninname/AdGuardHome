@@ -43,6 +43,7 @@ inline QString configTip(const QString &text)
 inline QString configSectionTip(const QString &key)
 {
     static const QHash<QString, const char *> tips = {
+        {"Essentials", "The settings most people change. All others are in the section tabs."},
         {"General", "Top-level options such as which servers to use and where to listen."},
         {"Global settings", "Which servers to use, listen addresses and client limits. Start here."},
         {"Server Selection", "Filter resolvers by protocol, DNSSEC, logging and filtering policy."},

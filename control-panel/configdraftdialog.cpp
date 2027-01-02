@@ -94,7 +94,9 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizati
                 "Apply and restore do not restart the service."))
         ->setShortcut(QKeySequence::HelpContents);
     addGuide(tr("Editing and tabs"),
-             tr("Settings lists the active options by section. Double-click one to change its value.\n"
+             tr("Settings starts with Essentials, then lists the active options by section.\n"
+                "Use a switch for on/off values, or double-click any other value to change it.\n"
+                "Descriptions other than Essentials come from comments in your file.\n"
                 "Raw TOML shows the whole file, including comments and disabled options.\n"
                 "Hover over a tab or button for a short description.\n"
                 "A reference sample is read-only; its version and origin are not checked.\n"

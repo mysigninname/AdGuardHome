@@ -2040,6 +2040,33 @@ void UiTest::structuredSettings()
                                       Qt::DirectConnection,
                                       Q_ARG(QTreeWidgetItem *, values), Q_ARG(int, 0)));
     QCOMPARE(editor.toPlainText(), changed);
+    editor.setPlainText(QStringLiteral("# Keep answers\ncache = true # why\n"
+                                       "# require_nolog = true\n\n## About x\n\nx = false\n"));
+    settings.refresh();
+    auto *essentials = qobject_cast<QTreeWidget *>(sections->widget(0));
+    QVERIFY(essentials);
+    const auto cache = essentials->findItems(QStringLiteral("\"cache\""), Qt::MatchExactly);
+    const auto unset = essentials->findItems(QStringLiteral("\"require_nolog\""), Qt::MatchExactly);
+    QVERIFY(cache.size() == 1 && unset.size() == 1);
+    QVERIFY(unset.first()->isDisabled());
+    auto *x = find(QStringLiteral("\"x\""));
+    QVERIFY(x);
+    QCOMPARE(x->text(2), QStringLiteral("About x"));
+    // Click the painted switch, as a user would.
+    essentials->resize(800, 400);
+    sections->setCurrentIndex(0);
+    const QRect row = essentials->visualItemRect(cache.first());
+    QTest::mouseClick(essentials->viewport(), Qt::LeftButton, Qt::NoModifier,
+                      QPoint(essentials->columnViewportPosition(1) + 20, row.center().y()));
+    QCOMPARE(editor.toPlainText(), QStringLiteral("# Keep answers\ncache = false # why\n"
+                                                  "# require_nolog = true\n\n## About x\n\nx = false\n"));
+    QCoreApplication::processEvents();
+    x = find(QStringLiteral("\"x\""));
+    QVERIFY(x);
+    x->setCheckState(1, Qt::Checked);
+    QVERIFY(editor.toPlainText().endsWith(QStringLiteral("x = true\n")));
+    QCoreApplication::processEvents();
+
     editor.setPlainText(QStringLiteral("invalid = ["));
     settings.refresh();
     auto *status = settings.findChild<QLabel *>();
@@ -2191,7 +2218,8 @@ void UiTest::configurationDraftGuidance()
     }
     QVERIFY(modes && sections);
     QVERIFY(!modes->tabToolTip(0).isEmpty() && !modes->tabToolTip(1).isEmpty());
-    QCOMPARE(sections->count(), 3);
+    QCOMPARE(sections->count(), 4);
+    QCOMPARE(sections->tabText(0), QStringLiteral("Essentials"));
     for (int i = 0; i < sections->count(); ++i) {
         QVERIFY(!sections->tabToolTip(i).isEmpty());
         QVERIFY(!sections->tabToolTip(i).contains(QStringLiteral("<b>x")));
