@@ -3,6 +3,7 @@
 
 #include <QCryptographicHash>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QSysInfo>
 #include <QTemporaryDir>
@@ -123,6 +124,15 @@ void ArchiveInspectTest::executableExtraction()
     QByteArray output;
     QCOMPARE(extract(original, output), 0);
     QCOMPARE(output, binary);
+    if (QFileInfo::exists(QStringLiteral("/dev/full"))) {
+        QProcess full;
+        full.setStandardOutputFile(QStringLiteral("/dev/full"));
+        full.start(QCoreApplication::applicationDirPath() + QStringLiteral("/dns-archive-inspector"),
+                   {QStringLiteral("dnscrypt-executable"), path, original});
+        QVERIFY(full.waitForFinished(10000));
+        QCOMPARE(full.exitStatus(), QProcess::NormalExit);
+        QVERIFY(full.exitCode() != 0);
+    }
     QVERIFY(extract(QString(64, QLatin1Char('0')), output) != 0);
     QVERIFY(output.isEmpty());
     QVERIFY(TestArchive::make(path, {{"linux/dnscrypt-proxy", binary + 'x'}}));

@@ -1828,6 +1828,8 @@ void UiTest::archiveBoundCheck()
     QVERIFY(failureResult);
     QVERIFY(QMetaObject::invokeMethod(&rejected, "startCheck", Qt::DirectConnection));
     QTRY_VERIFY_WITH_TIMEOUT(failureResult->text().contains(QStringLiteral("could not complete")), 15000);
+    QVERIFY(config.open(QIODevice::ReadOnly));
+    QCOMPARE(config.readAll(), QByteArray("draft\n"));
 }
 
 void UiTest::configurationDraftSave()
