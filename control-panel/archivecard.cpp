@@ -253,7 +253,7 @@ void ArchiveCard::install()
                            "definition paths; updates and reinstallations are not supported yet. "
                            "Update an installed AdGuard Home using AdGuard Home itself. "
                            "The helper checks recognized configured listen ports, but cannot establish "
-                           "which service owns a port, verify configuration compatibility, "
+                           "service ownership or which service owns a port, verify configuration compatibility, "
                            "detect every existing installation, or guarantee ports remain available.\n\n"
                            "An unverified archive will not be claimed as verified.")
                             .arg(name,
