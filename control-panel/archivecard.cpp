@@ -252,7 +252,8 @@ void ArchiveCard::install()
                            "Installation refuses existing executable, backup, or common service "
                            "definition paths; updates and reinstallations are not supported yet. "
                            "Update an installed AdGuard Home using AdGuard Home itself. "
-                           "These checks cannot establish service ownership, verify configuration, "
+                           "The helper checks recognized configured listen ports, but cannot establish "
+                           "which service owns a port, verify configuration compatibility, "
                            "detect every existing installation, or guarantee ports remain available.\n\n"
                            "An unverified archive will not be claimed as verified.")
                             .arg(name,
@@ -309,6 +310,16 @@ void ArchiveCard::install()
                                  "This preview cannot safely update or take over an existing installation. "
                                  "Use AdGuard Home itself to update an installed AdGuard Home. "
                                  "Do not remove existing files without reviewing them."));
+        } else if (status == QProcess::NormalExit && code == 86) {
+            m_report->setText(tr("Installation stopped before changing system files: the configuration "
+                                 "or its listen ports could not be checked. Review the TOML and use "
+                                 "numeric local IP addresses. Check system permissions and retry."));
+        } else if (status == QProcess::NormalExit && code == 87) {
+            m_report->setText(tr("Installation stopped before changing system files: a configured listen "
+                                 "port is already in use. The owning service is unknown. Identify it "
+                                 "before making changes; if AdGuard Home uses port 53, keep it there "
+                                 "and choose a different dnscrypt-proxy port, then update the integration "
+                                 "upstream to match. Do not stop a service without checking its role."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_report->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

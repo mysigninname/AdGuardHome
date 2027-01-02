@@ -19,9 +19,11 @@
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QStringDecoder>
 #include <QSysInfo>
 
 #include "archiveinspect.h"
+#include "dnscryptlisteners.h"
 #include "portcheck.h"
 
 namespace {
@@ -476,6 +478,45 @@ int prepareDnscryptConfig(const char *path, const char *digest)
                           contents.constData(), contents.size(), 0600) ? 0 : 73;
 }
 
+int checkDnscryptListeners()
+{
+    const int fd = ::open("/opt/dnscrypt-proxy/dnscrypt-proxy.toml",
+                          O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return 86;
+    QFile file;
+    if (!file.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) {
+        ::close(fd);
+        return 86;
+    }
+    struct stat info {};
+    if (::fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != 0
+        || (info.st_mode & 0022) != 0 || info.st_size <= 0 || info.st_size > 1024 * 1024)
+        return 86;
+    const QByteArray bytes = file.read(1024 * 1024 + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() != info.st_size)
+        return 86;
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString contents = decoder.decode(bytes);
+    if (decoder.hasError() || contents.contains(QChar::Null))
+        return 86;
+    QList<DnscryptListener> listeners;
+    QString error;
+    if (!dnscryptListeners(contents, &listeners, &error))
+        return 86;
+    bool unknown = false;
+    for (const auto &listener : listeners) {
+        const PortCheck result = checkDnsPort(listener.address, listener.port);
+        if ((listener.tcp && result.tcp.state == PortState::InUse)
+            || (listener.udp && result.udp.state == PortState::InUse))
+            return 87;
+        if ((listener.tcp && result.tcp.state != PortState::Available)
+            || (listener.udp && result.udp.state != PortState::Available))
+            unknown = true;
+    }
+    return unknown ? 86 : 0;
+}
+
 bool extractExecutable(const char *archivePath, const char *expectedDigest, const char *name,
                        std::vector<unsigned char> &output)
 {
@@ -908,6 +949,9 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
     const int prerequisites = installPrerequisites(init, dnscryptName);
     if (prerequisites != 0)
         return prerequisites;
+    const int listenerStatus = checkDnscryptListeners();
+    if (listenerStatus != 0)
+        return listenerStatus;
     if (!secureDirectory("/") || !mkdirFixed("/opt", 0755) || !secureDirectory("/opt"))
         return 78;
     if (!mkdirFixed("/opt/dnscrypt-proxy", 0755))

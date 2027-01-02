@@ -244,7 +244,8 @@ void PrivilegedHelperTest::installPreflight()
     const auto runInstall = [&](const QString &manager, const QString &service,
                                 const QString &archive, const QString &digest) {
         QProcess process;
-        process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+        process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--share-net"),
+                             QStringLiteral("--ro-bind"),
                              QStringLiteral("/"), QStringLiteral("/"),
                              QStringLiteral("--bind"), directory.path(), QStringLiteral("/opt"),
                              QStringLiteral("--bind"), directory.path(), QStringLiteral("/tmp"),
@@ -279,7 +280,7 @@ void PrivilegedHelperTest::installPreflight()
     QVERIFY(QFile::remove(configPath));
     QFile config(configPath);
     QVERIFY(config.open(QIODevice::WriteOnly));
-    const QByteArray contents("server_names = []\n");
+    QByteArray contents("server_names = []\n");
     QCOMPARE(config.write(contents), qint64(contents.size()));
     config.close();
     QVERIFY(config.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::WriteGroup));
@@ -287,6 +288,25 @@ void PrivilegedHelperTest::installPreflight()
                         QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 80);
     QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
     QVERIFY(config.setPermissions(QFile::ReadOwner | QFile::WriteOwner));
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 86);
+    const int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    QVERIFY(fd >= 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    QVERIFY(::bind(fd, reinterpret_cast<sockaddr *>(&local), sizeof(local)) == 0);
+    socklen_t localSize = sizeof(local);
+    QVERIFY(::getsockname(fd, reinterpret_cast<sockaddr *>(&local), &localSize) == 0);
+    contents = QByteArray("listen_addresses = ['127.0.0.1:")
+        + QByteArray::number(ntohs(local.sin_port)) + "']\n";
+    QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(config.write(contents), qint64(contents.size()));
+    config.close();
+    QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
+                        QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 87);
+    QVERIFY(!QFileInfo::exists(serviceDirectory + QStringLiteral("/dnscrypt-proxy")));
+    ::close(fd);
     QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
                         QStringLiteral("/opt/dnscrypt.tar.gz"), dnscryptDigest), 0);
     QCOMPARE(runInstall(QStringLiteral("/bin/true"), QStringLiteral("dnscrypt-proxy"),
@@ -470,7 +490,7 @@ void PrivilegedHelperTest::ownedUninstall()
                                .filePath(QStringLiteral("dns-control-helper"));
     const QString script = QStringLiteral(
         "set -e; mkdir -p /etc/systemd/system /etc/init.d /opt/dnscrypt-proxy; "
-        "printf config > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "printf \"listen_addresses = ['127.0.0.1:5353']\\n\" > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
         "\"$1\" install systemd AdGuardHome /tmp/adguard.tar.gz \"$2\"; "
         "test -f /opt/AdGuardHome/.dns-control-panel-owner; "
         "cp /opt/AdGuardHome/AdGuardHome /tmp/saved-exec; "
@@ -502,7 +522,7 @@ void PrivilegedHelperTest::ownedUninstall()
         "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
         "test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
         "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
-        "printf config > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; touch /etc/sabotage-record; "
+        "printf \"listen_addresses = ['127.0.0.1:5353']\\n\" > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; touch /etc/sabotage-record; "
         "set +e; \"$1\" install systemd dnscrypt-proxy /tmp/dnscrypt.tar.gz \"$3\"; "
         "code=$?; set -e; test \"$code\" -eq 83; "
         ": > /etc/manager.log; set +e; \"$1\" uninstall systemd dnscrypt-proxy keep-config; "

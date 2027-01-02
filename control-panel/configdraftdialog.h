@@ -9,6 +9,7 @@ class QPushButton;
 class QCloseEvent;
 class QTabWidget;
 class ConfigSettings;
+class QTimer;
 
 class ConfigDraftDialog : public QDialog
 {
@@ -27,6 +28,7 @@ private:
     void openFile();
     void saveCopy();
     void checkDraft();
+    void checkListeners();
     void prepareInitialConfig();
     void openReference();
     void findIn(QPlainTextEdit *editor);
@@ -41,6 +43,8 @@ private:
     QLabel *m_status;
     QLabel *m_referenceStatus;
     QLabel *m_searchStatus;
+    QLabel *m_listenerStatus;
+    QTimer *m_listenerTimer;
     QPushButton *m_save;
     QPushButton *m_prepare;
     QPushButton *m_check;

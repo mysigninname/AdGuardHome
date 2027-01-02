@@ -241,6 +241,7 @@ private slots:
     void archiveBoundCheck();
     void structuredSettings();
     void structuredReleaseSample();
+    void draftListenerWarning();
     void configurationDraftDiscard();
     void configurationReference();
     void integrationHealth();
@@ -1876,6 +1877,42 @@ void UiTest::structuredReleaseSample()
         foundHeading |= sections->tabText(i) == QStringLiteral("Server Selection");
     QVERIFY(foundListen);
     QVERIFY(foundHeading);
+}
+
+void UiTest::draftListenerWarning()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString archive = directory.filePath(QStringLiteral("release.tar.gz"));
+    const QByteArray sample = QByteArray("listen_addresses = ['127.0.0.1:")
+        + QByteArray::number(server.serverPort()) + "']\n";
+    QVERIFY(TestArchive::make(archive, {{"linux/example-dnscrypt-proxy.toml", sample}}));
+    QFile file(archive);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex());
+    ConfigDraftDialog dialog;
+    dialog.loadArchiveSample(archive, digest);
+    QLabel *status = nullptr;
+    QPlainTextEdit *editor = nullptr;
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Draft listen port status"))
+            status = label;
+    }
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+    }
+    QVERIFY(status && editor);
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("in use")), 7000);
+    QVERIFY(status->text().contains(QStringLiteral("owning service is not identified")));
+    editor->setPlainText(QStringLiteral("invalid = ["));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("unknown")), 7000);
+    server.close();
+    editor->setPlainText(QString::fromUtf8(sample));
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("were available")), 7000);
 }
 
 void UiTest::archiveBoundCheck()

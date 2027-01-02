@@ -2,6 +2,8 @@
 #include "configcheckcard.h"
 #include "configdraftio.h"
 #include "configsettings.h"
+#include "dnscryptlisteners.h"
+#include "portcheck.h"
 
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -35,6 +37,8 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
       m_status(new QLabel(tr("No file loaded."), this)),
       m_referenceStatus(new QLabel(tr("No reference sample loaded."), this)),
       m_searchStatus(new QLabel(this)),
+      m_listenerStatus(new QLabel(tr("Listen ports have not been checked."), this)),
+      m_listenerTimer(new QTimer(this)),
       m_save(new QPushButton(tr("Save new copy…"), this)),
       m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this)),
       m_check(new QPushButton(tr("Check draft…"), this))
@@ -111,6 +115,11 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
     layout->addWidget(m_status);
+    m_listenerStatus->setAccessibleName(tr("Draft listen port status"));
+    m_listenerStatus->setTextFormat(Qt::PlainText);
+    m_listenerStatus->setWordWrap(true);
+    m_listenerStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(m_listenerStatus);
     auto *close = new QPushButton(tr("Close"), this);
     layout->addWidget(close);
     connect(open, &QPushButton::clicked, this, &ConfigDraftDialog::openFile);
@@ -121,6 +130,12 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     connect(m_prepare, &QPushButton::clicked, this, &ConfigDraftDialog::prepareInitialConfig);
     connect(m_check, &QPushButton::clicked, this, &ConfigDraftDialog::checkDraft);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
+    m_listenerTimer->setSingleShot(true);
+    connect(m_listenerTimer, &QTimer::timeout, this, &ConfigDraftDialog::checkListeners);
+    connect(m_editor, &QPlainTextEdit::textChanged, this, [this] {
+        m_listenerStatus->setText(tr("Listen ports have not been checked for these edits."));
+        m_listenerTimer->start(500);
+    });
     connect(m_editorTabs, &QTabWidget::currentChanged, this, [this](int index) {
         if (m_editorTabs->widget(index) == m_settings)
             m_settings->refresh();
@@ -138,6 +153,8 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
     m_loadingSample = true;
     m_editor->setEnabled(false);
     m_settings->refresh();
+    m_listenerTimer->stop();
+    m_listenerStatus->setText(tr("Listen ports have not been checked."));
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
@@ -189,6 +206,49 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
                        .filePath(QStringLiteral("dns-archive-inspector")),
                    {QStringLiteral("dnscrypt-sample"), archivePath, sha256});
     timeout->start(120000);
+}
+
+void ConfigDraftDialog::checkListeners()
+{
+    if (!m_editor->isEnabled())
+        return;
+    QString text = m_editor->document()->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    QList<DnscryptListener> listeners;
+    QString error;
+    if (!dnscryptListeners(text, &listeners, &error)) {
+        m_listenerStatus->setText(tr("Listen port status is unknown: %1").arg(error));
+        return;
+    }
+    QStringList problems;
+    for (const auto &listener : listeners) {
+        const PortCheck result = checkDnsPort(listener.address, listener.port);
+        const bool busy = (listener.tcp && result.tcp.state == PortState::InUse)
+            || (listener.udp && result.udp.state == PortState::InUse);
+        const bool unknown = (listener.tcp && result.tcp.state != PortState::Available
+                              && result.tcp.state != PortState::InUse)
+            || (listener.udp && result.udp.state != PortState::Available
+                && result.udp.state != PortState::InUse);
+        if (busy || unknown) {
+            problems.append(tr("%1: %2 port %3 is %4")
+                                .arg(listener.setting, listener.address.toString())
+                                .arg(listener.port)
+                                .arg(busy ? tr("in use") : tr("unknown")));
+        }
+    }
+    if (problems.isEmpty()) {
+        m_listenerStatus->setText(tr("Recognized listen ports were available at the time of this check. "
+                                     "Ports are not reserved; other listeners and compatibility may be unknown."));
+    } else {
+        const qsizetype remaining = qMax<qsizetype>(0, problems.size() - 12);
+        m_listenerStatus->setText(tr("Listen port conflicts or unknown results:\n%1%2\n"
+                                     "The owning service is not identified. If AdGuard Home uses port 53, "
+                                     "keep it there and choose another dnscrypt-proxy port, then update "
+                                     "the integration upstream. Do not stop a service without checking its role. "
+                                     "Recheck before installation; ports are not reserved.")
+                                      .arg(problems.mid(0, 12).join(QLatin1Char('\n')),
+                                           remaining ? tr("\n%1 additional result(s).").arg(remaining) : QString()));
+    }
 }
 
 void ConfigDraftDialog::openReference()

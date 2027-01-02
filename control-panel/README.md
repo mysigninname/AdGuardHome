@@ -166,6 +166,15 @@ disk space and may fail if the temporary filesystem is mounted `noexec`.
 The check does not apply the draft or guarantee that a later installed
 configuration is the checked snapshot.
 
+The draft editor also checks the configured DNS listeners, local DoH listeners,
+and enabled monitoring UI listener against local TCP/UDP ports. It reports
+conflicts and uncertain results without claiming which service owns a port.
+Before installing dnscrypt-proxy, the privileged helper repeats these checks
+against the system configuration and refuses conflicts or uncheckable listeners.
+Checks do not reserve ports, identify every possible listener, or validate the
+configuration against the selected release. Ports and configuration may change
+after a check. Version-matched installation validation is not implemented.
+
 ## Reviewing optional local integration
 
 The integration card allows a numeric IPv4 or IPv6 loopback address and a local

@@ -29,6 +29,8 @@ qt_add_executable(dns-control-panel
     configdraftio.h
     configsettings.cpp
     configsettings.h
+    dnscryptlisteners.cpp
+    dnscryptlisteners.h
     portcheck.cpp
     portcheck.h
     portcheckcard.cpp
@@ -67,8 +69,8 @@ target_link_libraries(dns-archive-inspector PRIVATE Qt6::Core LibArchive::LibArc
 
 add_executable(dns-config-sandbox configcheck_sandbox.cpp)
 
-add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h)
-target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB)
+add_executable(dns-control-helper dnscontrolhelper.cpp archiveinspect.cpp archiveinspect.h portcheck.cpp portcheck.h dnscryptlisteners.cpp dnscryptlisteners.h)
+target_link_libraries(dns-control-helper PRIVATE Qt6::Core Qt6::Network LibArchive::LibArchive ZLIB::ZLIB tomlplusplus::tomlplusplus)
 install(TARGETS dns-control-panel dns-archive-inspector dns-config-sandbox RUNTIME DESTINATION bin)
 install(TARGETS dns-control-helper RUNTIME DESTINATION libexec)
 
@@ -110,6 +112,15 @@ if(BUILD_TESTING)
     target_include_directories(port-check-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(port-check-test PRIVATE Qt6::Test Qt6::Network)
     add_test(NAME port-check COMMAND port-check-test)
+
+    qt_add_executable(dnscrypt-listeners-test
+        dnscryptlisteners.cpp
+        dnscryptlisteners.h
+        tests/dnscryptlisteners_test.cpp
+    )
+    target_include_directories(dnscrypt-listeners-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(dnscrypt-listeners-test PRIVATE Qt6::Test Qt6::Network tomlplusplus::tomlplusplus)
+    add_test(NAME dnscrypt-listeners COMMAND dnscrypt-listeners-test)
 
     qt_add_executable(config-draft-io-test
         configdraftio.cpp
@@ -165,6 +176,8 @@ if(BUILD_TESTING)
         configdraftio.h
         configsettings.cpp
         configsettings.h
+        dnscryptlisteners.cpp
+        dnscryptlisteners.h
         portcheck.cpp
         portcheck.h
         portcheckcard.cpp
