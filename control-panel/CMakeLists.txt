@@ -94,6 +94,11 @@ if(BUILD_TESTING)
     target_include_directories(config-compatibility-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(config-compatibility-test PRIVATE Qt6::Test tomlplusplus::tomlplusplus)
     add_test(NAME config-compatibility COMMAND config-compatibility-test)
+    qt_add_executable(config-inputs-test
+        configinputs.cpp configinputs.h configvalidator.h tests/configinputs_test.cpp)
+    target_include_directories(config-inputs-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(config-inputs-test PRIVATE Qt6::Test tomlplusplus::tomlplusplus)
+    add_test(NAME config-inputs COMMAND config-inputs-test)
     find_program(SH_EXECUTABLE sh)
     if(SH_EXECUTABLE)
         add_test(NAME apprun-script COMMAND ${SH_EXECUTABLE} -n
