@@ -87,6 +87,11 @@ if(BUILD_TESTING)
     target_link_libraries(config-validator-test PRIVATE Qt6::Test)
     add_dependencies(config-validator-test configvalidator-fixture dns-archive-inspector)
     add_test(NAME config-validator COMMAND config-validator-test)
+    qt_add_executable(config-compatibility-test
+        configcompatibility.cpp configcompatibility.h tests/configcompatibility_test.cpp)
+    target_include_directories(config-compatibility-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(config-compatibility-test PRIVATE Qt6::Test tomlplusplus::tomlplusplus)
+    add_test(NAME config-compatibility COMMAND config-compatibility-test)
     find_program(SH_EXECUTABLE sh)
     if(SH_EXECUTABLE)
         add_test(NAME apprun-script COMMAND ${SH_EXECUTABLE} -n
