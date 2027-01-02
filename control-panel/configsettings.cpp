@@ -81,6 +81,69 @@ bool validReplacement(const QString &value, toml::node_type type)
 }
 }
 
+QString compareConfigSettings(const QString &draft, const QString &reference)
+{
+    const QByteArray draftBytes = draft.toUtf8();
+    const QByteArray referenceBytes = reference.toUtf8();
+    if (draftBytes.size() > ConfigDraftIO::maxBytes || referenceBytes.size() > ConfigDraftIO::maxBytes)
+        return QObject::tr("Comparison unavailable: each file must be at most 1 MiB.");
+
+    toml::table draftTable;
+    toml::table referenceTable;
+    try {
+        draftTable = toml::parse(std::string_view(draftBytes.constData(), draftBytes.size()));
+    } catch (const toml::parse_error &error) {
+        return QObject::tr("Comparison unavailable: draft TOML is invalid at line %1, column %2.")
+            .arg(error.source().begin.line).arg(error.source().begin.column);
+    }
+    try {
+        referenceTable = toml::parse(std::string_view(referenceBytes.constData(), referenceBytes.size()));
+    } catch (const toml::parse_error &error) {
+        return QObject::tr("Comparison unavailable: reference TOML is invalid at line %1, column %2.")
+            .arg(error.source().begin.line).arg(error.source().begin.column);
+    }
+
+    const auto index = [](const toml::table &root) {
+        QMap<QString, toml::node_type> result;
+        const auto visit = [&](const auto &self, const toml::table &table, const QStringList &path) -> void {
+            for (const auto &[key, node] : table) {
+                QStringList child = path;
+                const auto name = key.str();
+                child.append(QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())));
+                result.insert(displayPath(child), node.type());
+                if (const auto *subtable = node.as_table())
+                    self(self, *subtable, child);
+            }
+        };
+        visit(visit, root, {});
+        return result;
+    };
+    const auto actual = index(draftTable);
+    const auto expected = index(referenceTable);
+    QStringList changes;
+    for (auto it = actual.cbegin(); it != actual.cend(); ++it) {
+        auto other = expected.constFind(it.key());
+        if (other == expected.cend())
+            changes.append(QObject::tr("Only in draft: %1").arg(it.key()));
+        else if (it.value() != other.value())
+            changes.append(QObject::tr("Different TOML type: %1").arg(it.key()));
+    }
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it) {
+        if (!actual.contains(it.key()))
+            changes.append(QObject::tr("Only in reference: %1").arg(it.key()));
+    }
+    const QString warning = QObject::tr(
+        "Active setting names and TOML types only; values are not compared. Commented examples, "
+        "contents of arrays, semantic changes, and release history are not checked. "
+        "Names may be sensitive. This is not a compatibility check.\n\n");
+    if (changes.isEmpty())
+        return warning + QObject::tr("No differences found in the compared names and types.");
+    constexpr qsizetype maxDisplayed = 200;
+    const qsizetype omitted = qMax<qsizetype>(0, changes.size() - maxDisplayed);
+    return warning + changes.mid(0, maxDisplayed).join(QLatin1Char('\n'))
+        + (omitted ? QObject::tr("\n%1 additional difference(s) not shown.").arg(omitted) : QString());
+}
+
 ConfigSettings::ConfigSettings(QPlainTextEdit *editor, QWidget *parent)
     : QWidget(parent), m_editor(editor), m_status(new QLabel(this)), m_sections(new QTabWidget(this))
 {

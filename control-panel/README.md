@@ -363,7 +363,10 @@ The settings view reports TOML parsing errors, but is not version-aware and
 does not validate settings against a dnscrypt-proxy release. Select the appropriate official sample
 yourself and open it in the read-only reference pane alongside the draft. The
 panel does not verify the sample's origin or whether it matches the installed
-version. Search either pane for a setting or resolver source; searches wrap,
+version. **Compare setting names** reports active TOML names and type differences
+without showing values. It cannot compare commented examples, array contents,
+setting semantics, or release history, and does not establish compatibility.
+Setting names themselves may be sensitive. Search either pane for a setting or resolver source; searches wrap,
 and search text is not saved. Use the sample's comments for version-specific
 guidance and use **Check draft** where possible. That check has
 the limitations described above.

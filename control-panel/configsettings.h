@@ -6,6 +6,8 @@ class QLabel;
 class QPlainTextEdit;
 class QTabWidget;
 
+QString compareConfigSettings(const QString &draft, const QString &reference);
+
 class ConfigSettings : public QWidget
 {
     Q_OBJECT

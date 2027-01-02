@@ -244,6 +244,7 @@ private slots:
     void draftListenerWarning();
     void configurationDraftDiscard();
     void configurationReference();
+    void settingsComparison();
     void integrationHealth();
     void integrationBackup();
     void integrationRestore();
@@ -2202,6 +2203,62 @@ void UiTest::configurationReference()
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), sample);
     draft->document()->setModified(false);
+}
+
+void UiTest::settingsComparison()
+{
+    const QString draft = QStringLiteral(
+        "\"a.b\" = 'private-value'\n[old]\nkey = 4\n[common]\nvalue = 1\n");
+    const QString reference = QStringLiteral(
+        "[a]\nb = 'other-private-value'\n[new]\nkey = 4\n[common]\nvalue = 'text'\n");
+    const QString result = compareConfigSettings(draft, reference);
+    QVERIFY(result.contains(QStringLiteral("Only in draft: \"a.b\"")));
+    QVERIFY(result.contains(QStringLiteral("Only in reference: \"a\".\"b\"")));
+    QVERIFY(result.contains(QStringLiteral("Different TOML type: \"common\".\"value\"")));
+    QVERIFY(!result.contains(QStringLiteral("private-value")));
+    QVERIFY(!result.contains(QStringLiteral("other-private-value")));
+    QVERIFY(compareConfigSettings(QStringLiteral("broken = ["), reference)
+                .contains(QStringLiteral("draft TOML is invalid")));
+    QVERIFY(compareConfigSettings(draft, QStringLiteral("broken = ["))
+                .contains(QStringLiteral("reference TOML is invalid")));
+    QVERIFY(compareConfigSettings(draft, draft).contains(QStringLiteral("No differences found")));
+    QString many;
+    for (int i = 0; i < 201; ++i)
+        many += QStringLiteral("key%1 = 1\n").arg(i);
+    QVERIFY(compareConfigSettings(many, QString()).contains(QStringLiteral("1 additional difference")));
+    QVERIFY(compareConfigSettings(QString(1024 * 1024 + 1, QLatin1Char('x')), reference)
+                .contains(QStringLiteral("at most 1 MiB")));
+
+    ConfigDraftDialog dialog;
+    QPlainTextEdit *editor = nullptr;
+    QPlainTextEdit *sample = nullptr;
+    QPushButton *compare = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy reference sample"))
+            sample = edit;
+    }
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Compare setting names…"))
+            compare = button;
+    }
+    QVERIFY(editor && sample && compare);
+    editor->setEnabled(true);
+    sample->setEnabled(true);
+    editor->setPlainText(draft);
+    sample->setPlainText(reference);
+    QTimer::singleShot(0, [&] {
+        auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(modal);
+        QTimer::singleShot(0, modal, &QDialog::accept);
+        auto *output = modal->findChild<QPlainTextEdit *>();
+        QVERIFY(output && output->isReadOnly());
+        QCOMPARE(output->toPlainText(), result);
+    });
+    compare->click();
+    QCOMPARE(editor->toPlainText(), draft);
+    QCOMPARE(sample->toPlainText(), reference);
 }
 
 void UiTest::integrationHealth()

@@ -100,9 +100,11 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     m_search->setPlaceholderText(tr("Find text (not saved)"));
     auto *findDraft = new QPushButton(tr("Find in draft"), this);
     auto *findReference = new QPushButton(tr("Find in reference"), this);
+    auto *compare = new QPushButton(tr("Compare setting names…"), this);
     searchRow->addWidget(m_search);
     searchRow->addWidget(findDraft);
     searchRow->addWidget(findReference);
+    searchRow->addWidget(compare);
     layout->addLayout(searchRow);
     m_searchStatus->setAccessibleName(tr("Search status"));
     m_searchStatus->setTextFormat(Qt::PlainText);
@@ -126,6 +128,29 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     connect(openSample, &QPushButton::clicked, this, &ConfigDraftDialog::openReference);
     connect(findDraft, &QPushButton::clicked, this, [this] { findIn(m_editor); });
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
+    connect(compare, &QPushButton::clicked, this, [this] {
+        if (!m_editor->isEnabled() || !m_reference->isEnabled()) {
+            m_searchStatus->setText(tr("Open a draft and reference before comparing settings."));
+            return;
+        }
+        QString draft = m_editor->document()->toRawText();
+        QString reference = m_reference->document()->toRawText();
+        draft.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        reference.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Compare setting names"));
+        dialog.resize(700, 500);
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *result = new QPlainTextEdit(&dialog);
+        result->setAccessibleName(tr("Settings comparison result"));
+        result->setReadOnly(true);
+        result->setPlainText(compareConfigSettings(draft, reference));
+        layout->addWidget(result);
+        auto *close = new QPushButton(tr("Close"), &dialog);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        layout->addWidget(close);
+        dialog.exec();
+    });
     connect(m_save, &QPushButton::clicked, this, &ConfigDraftDialog::saveCopy);
     connect(m_prepare, &QPushButton::clicked, this, &ConfigDraftDialog::prepareInitialConfig);
     connect(m_check, &QPushButton::clicked, this, &ConfigDraftDialog::checkDraft);
