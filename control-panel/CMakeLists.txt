@@ -100,6 +100,11 @@ if(BUILD_TESTING)
     target_include_directories(config-inputs-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(config-inputs-test PRIVATE Qt6::Test tomlplusplus::tomlplusplus)
     add_test(NAME config-inputs COMMAND config-inputs-test)
+    qt_add_executable(config-transaction-test
+        configtransaction.cpp configtransaction.h tests/configtransaction_test.cpp)
+    target_include_directories(config-transaction-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(config-transaction-test PRIVATE Qt6::Test)
+    add_test(NAME config-transaction COMMAND config-transaction-test)
     find_program(SH_EXECUTABLE sh)
     if(SH_EXECUTABLE)
         add_test(NAME apprun-script COMMAND ${SH_EXECUTABLE} -n
