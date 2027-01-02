@@ -23,12 +23,16 @@
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QSplitter>
+#include <QStringDecoder>
 #include <QTabWidget>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QVBoxLayout>
 
-ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
+#include <memory>
+
+ConfigDraftDialog::ConfigDraftDialog(QWidget *parent, const QString &authorizationProgram,
+                                     const QString &privilegedHelper)
     : QDialog(parent), m_editor(new QPlainTextEdit(this)),
       m_settings(new ConfigSettings(m_editor, this)), m_editorTabs(new QTabWidget(this)),
       m_reference(new QPlainTextEdit(this)), m_referencePane(new QWidget(this)),
@@ -41,8 +45,17 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
       m_listenerTimer(new QTimer(this)),
       m_save(new QPushButton(tr("Save new copy…"), this)),
       m_prepare(new QPushButton(tr("Prepare initial system configuration…"), this)),
-      m_check(new QPushButton(tr("Check draft…"), this))
+      m_check(new QPushButton(tr("Check draft…"), this)),
+      m_authorizationProgram(authorizationProgram.isEmpty()
+                                 ? QStringLiteral("/usr/bin/pkexec") : authorizationProgram),
+      m_privilegedHelper(privilegedHelper)
 {
+    if (m_privilegedHelper.isEmpty()) {
+        const QString appDir = qEnvironmentVariable("APPDIR");
+        m_privilegedHelper = appDir.isEmpty()
+            ? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dns-control-helper"))
+            : QDir(appDir).filePath(QStringLiteral("bin/dns-control-helper"));
+    }
     setWindowTitle(tr("dnscrypt-proxy configuration draft"));
     resize(760, 600);
     auto *layout = new QVBoxLayout(this);
@@ -56,9 +69,11 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     help->setWordWrap(true);
     layout->addWidget(help);
     auto *open = new QPushButton(tr("Open file…"), this);
+    auto *openSystem = new QPushButton(tr("Open system configuration…"), this);
     auto *openSample = new QPushButton(tr("Open reference sample…"), this);
     auto *buttons = new QHBoxLayout;
     buttons->addWidget(open);
+    buttons->addWidget(openSystem);
     buttons->addWidget(m_save);
     buttons->addWidget(m_prepare);
     buttons->addWidget(m_check);
@@ -125,6 +140,7 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     auto *close = new QPushButton(tr("Close"), this);
     layout->addWidget(close);
     connect(open, &QPushButton::clicked, this, &ConfigDraftDialog::openFile);
+    connect(openSystem, &QPushButton::clicked, this, &ConfigDraftDialog::openSystemConfig);
     connect(openSample, &QPushButton::clicked, this, &ConfigDraftDialog::openReference);
     connect(findDraft, &QPushButton::clicked, this, [this] { findIn(m_editor); });
     connect(findReference, &QPushButton::clicked, this, [this] { findIn(m_reference); });
@@ -231,6 +247,90 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
                        .filePath(QStringLiteral("dns-archive-inspector")),
                    {QStringLiteral("dnscrypt-sample"), archivePath, sha256});
     timeout->start(120000);
+}
+
+void ConfigDraftDialog::openSystemConfig()
+{
+    if (m_loadingSample || !confirmDiscard())
+        return;
+    if (!QFileInfo(m_authorizationProgram).isExecutable()
+        || !QFileInfo(m_privilegedHelper).isExecutable()) {
+        m_status->setText(tr("The authorization tool or service helper is unavailable. No configuration was read."));
+        return;
+    }
+    if (QMessageBox::question(this, tr("Open system configuration"),
+        tr("Authorize reading /opt/dnscrypt-proxy/dnscrypt-proxy.toml into this editor? "
+           "Its contents may be sensitive. This opens a local draft only; it cannot apply changes "
+           "to the system file or restart the service."),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+        return;
+
+    const bool wasEnabled = m_editor->isEnabled();
+    const bool couldSave = m_save->isEnabled();
+    const bool couldPrepare = m_prepare->isEnabled();
+    const bool couldCheck = m_check->isEnabled();
+    m_loadingSample = true;
+    m_editor->setEnabled(false);
+    m_save->setEnabled(false);
+    m_prepare->setEnabled(false);
+    m_check->setEnabled(false);
+    m_status->setText(tr("Waiting for authorization to read the system configuration…"));
+    auto *process = new QProcess(this);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
+    const auto output = std::make_shared<QByteArray>();
+    const auto tooLarge = std::make_shared<bool>(false);
+    connect(process, &QProcess::readyReadStandardOutput, process, [process, output, tooLarge] {
+        output->append(process->read(ConfigDraftIO::maxBytes + 1 - output->size()));
+        if (output->size() > ConfigDraftIO::maxBytes) {
+            *tooLarge = true;
+            process->kill();
+        }
+    });
+    auto *timer = new QTimer(process);
+    timer->setSingleShot(true);
+    connect(timer, &QTimer::timeout, process, &QProcess::kill);
+    const auto finish = [this, process, output, tooLarge, wasEnabled, couldSave, couldPrepare, couldCheck]
+                        (bool success) {
+        output->append(process->readAllStandardOutput());
+        QStringDecoder decoder(QStringDecoder::Utf8);
+        const QString text = decoder.decode(*output);
+        m_loadingSample = false;
+        if (!success || *tooLarge || output->isEmpty() || output->size() > ConfigDraftIO::maxBytes
+            || decoder.hasError() || text.contains(QChar::Null)) {
+            m_editor->setEnabled(wasEnabled);
+            m_save->setEnabled(couldSave);
+            m_prepare->setEnabled(couldPrepare);
+            m_check->setEnabled(couldCheck);
+            m_status->setText(tr("Could not read the system configuration. Authorization may have been "
+                                 "cancelled, or the file or system directories may be unavailable or unsafe. "
+                                 "The previous draft was not changed."));
+        } else {
+            m_editor->setPlainText(text);
+            m_editor->document()->setModified(false);
+            m_editor->setEnabled(true);
+            m_save->setEnabled(true);
+            m_prepare->setEnabled(false);
+            m_check->setEnabled(true);
+            m_archivePath.clear();
+            m_archiveDigest.clear();
+            m_source->setText(tr("Draft read from /opt/dnscrypt-proxy/dnscrypt-proxy.toml"));
+            m_status->setText(tr("System configuration opened as a draft. Changes cannot be applied "
+                                 "to the system file by this editor."));
+        }
+        m_settings->refresh();
+        process->deleteLater();
+    };
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart)
+            finish(false);
+    });
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [finish](int code, QProcess::ExitStatus status) {
+        finish(status == QProcess::NormalExit && code == 0);
+    });
+    process->start(m_authorizationProgram, {m_privilegedHelper, QStringLiteral("read-dnscrypt-config")});
+    timer->start(120000);
 }
 
 void ConfigDraftDialog::checkListeners()
@@ -407,12 +507,8 @@ void ConfigDraftDialog::checkDraft()
 
 void ConfigDraftDialog::prepareInitialConfig()
 {
-    const QString appDir = qEnvironmentVariable("APPDIR");
-    const QString helper = appDir.isEmpty()
-        ? QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("dns-control-helper"))
-        : QDir(appDir).filePath(QStringLiteral("bin/dns-control-helper"));
-    if (!QFileInfo(QStringLiteral("/usr/bin/pkexec")).isExecutable()
-        || !QFileInfo(helper).isExecutable()) {
+    if (!QFileInfo(m_authorizationProgram).isExecutable()
+        || !QFileInfo(m_privilegedHelper).isExecutable()) {
         m_status->setText(tr("The authorization tool or service helper is unavailable. No configuration was written."));
         return;
     }
@@ -474,8 +570,8 @@ void ConfigDraftDialog::prepareInitialConfig()
             m_status->setText(tr("Authorization was cancelled or configuration preparation failed. Check whether the file exists before retrying."));
         process->deleteLater();
     });
-    process->start(QStringLiteral("/usr/bin/pkexec"),
-                   {helper, QStringLiteral("prepare-dnscrypt-config"), snapshot->fileName(), digest});
+    process->start(m_authorizationProgram,
+                   {m_privilegedHelper, QStringLiteral("prepare-dnscrypt-config"), snapshot->fileName(), digest});
 }
 
 void ConfigDraftDialog::saveCopy()

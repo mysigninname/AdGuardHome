@@ -21,6 +21,7 @@ private slots:
     void rejectsInvalidProtocol();
     void authorizedPortCheck();
     void prepareDnscryptConfig();
+    void readDnscryptConfig();
     void failedStopPreservesFiles();
     void uninstallFailuresPreserveRemainingFiles();
     void archiveSnapshot();
@@ -32,6 +33,47 @@ private slots:
     void ownedUninstallNonSystemd();
     void operationLock();
 };
+
+void PrivilegedHelperTest::readDnscryptConfig()
+{
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (geteuid() != 0 || !QFileInfo(bwrap).isExecutable())
+        QSKIP("Root and bubblewrap are required for this fixture.");
+    if (QProcess::execute(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                                  QStringLiteral("/"), QStringLiteral("/"), QStringLiteral("--"),
+                                  QStringLiteral("/bin/true")}) != 0)
+        QSKIP("Bubblewrap isolation could not be established.");
+    const QString helper = QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    const QString script = QStringLiteral(
+        "set -e; mkdir /opt/dnscrypt-proxy; "
+        "printf 'server_names = [\"private-value\"]\\n' > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "chmod 600 /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "\"$1\" read-dnscrypt-config > /tmp/output; "
+        "cmp /tmp/output /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "chmod 620 /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "if \"$1\" read-dnscrypt-config > /tmp/output; then exit 1; fi; test ! -s /tmp/output; "
+        "chmod 600 /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "mv /opt/dnscrypt-proxy/dnscrypt-proxy.toml /tmp/original; "
+        "ln -s /tmp/original /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "if \"$1\" read-dnscrypt-config > /tmp/output; then exit 1; fi; test ! -s /tmp/output; "
+        "rm /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "printf '\\377' > /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "if \"$1\" read-dnscrypt-config > /tmp/output; then exit 1; fi; test ! -s /tmp/output; "
+        "chmod 777 /opt/dnscrypt-proxy; "
+        "if \"$1\" read-dnscrypt-config > /tmp/output; then exit 1; fi; test ! -s /tmp/output");
+    QProcess process;
+    process.start(bwrap, {QStringLiteral("--unshare-all"), QStringLiteral("--ro-bind"),
+                          QStringLiteral("/"), QStringLiteral("/"),
+                          QStringLiteral("--tmpfs"), QStringLiteral("/tmp"),
+                          QStringLiteral("--tmpfs"), QStringLiteral("/opt"),
+                          QStringLiteral("--tmpfs"), QStringLiteral("/run"),
+                          QStringLiteral("--"), QStringLiteral("/bin/sh"), QStringLiteral("-c"),
+                          script, QStringLiteral("sh"), helper});
+    QVERIFY(process.waitForFinished(15000));
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
 
 void PrivilegedHelperTest::prepareDnscryptConfig()
 {

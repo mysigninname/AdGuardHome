@@ -245,6 +245,7 @@ private slots:
     void configurationDraftDiscard();
     void configurationReference();
     void settingsComparison();
+    void openSystemConfiguration();
     void integrationHealth();
     void integrationBackup();
     void integrationRestore();
@@ -2259,6 +2260,73 @@ void UiTest::settingsComparison()
     compare->click();
     QCOMPARE(editor->toPlainText(), draft);
     QCOMPARE(sample->toPlainText(), reference);
+}
+
+void UiTest::openSystemConfiguration()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QFile authorization(directory.filePath(QStringLiteral("authorization")));
+    QVERIFY(authorization.open(QIODevice::WriteOnly));
+    QCOMPARE(authorization.write("#!/bin/sh\nexec \"$@\"\n"), qint64(20));
+    authorization.close();
+    QVERIFY(authorization.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    QFile helper(directory.filePath(QStringLiteral("helper")));
+    QVERIFY(helper.open(QIODevice::WriteOnly));
+    const QByteArray script("#!/bin/sh\n[ \"$1\" = read-dnscrypt-config ] || exit 1\n"
+                            "printf 'server_names = [\"private-value\"]\\n'\n");
+    QCOMPARE(helper.write(script), qint64(script.size()));
+    helper.close();
+    QVERIFY(helper.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+    ConfigDraftDialog dialog(nullptr, authorization.fileName(), helper.fileName());
+    QPlainTextEdit *editor = nullptr;
+    QLabel *status = nullptr;
+    QPushButton *open = nullptr;
+    QPushButton *prepare = nullptr;
+    for (auto *edit : dialog.findChildren<QPlainTextEdit *>()) {
+        if (edit->accessibleName() == QStringLiteral("dnscrypt-proxy configuration draft"))
+            editor = edit;
+    }
+    for (auto *label : dialog.findChildren<QLabel *>()) {
+        if (label->accessibleName() == QStringLiteral("Draft status"))
+            status = label;
+    }
+    for (auto *button : dialog.findChildren<QPushButton *>()) {
+        if (button->text() == QStringLiteral("Open system configuration…"))
+            open = button;
+        if (button->text() == QStringLiteral("Prepare initial system configuration…"))
+            prepare = button;
+    }
+    QVERIFY(editor && status && open && prepare);
+    auto authorize = [] {
+        auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        QVERIFY(box);
+        box->button(QMessageBox::Yes)->click();
+    };
+    QTimer::singleShot(0, authorize);
+    open->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("System configuration opened")), 5000);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("server_names = [\"private-value\"]\n"));
+    QVERIFY(editor->isEnabled());
+    QVERIFY(!prepare->isEnabled());
+    QVERIFY(!editor->document()->isModified());
+
+    QVERIFY(helper.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(helper.write("#!/bin/sh\nexit 1\n"), qint64(17));
+    helper.close();
+    QTimer::singleShot(0, authorize);
+    open->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("previous draft was not changed")), 5000);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("server_names = [\"private-value\"]\n"));
+    QVERIFY(editor->isEnabled());
+    QVERIFY(helper.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    const QByteArray invalid("#!/bin/sh\nprintf '\\377'\n");
+    QCOMPARE(helper.write(invalid), qint64(invalid.size()));
+    helper.close();
+    QTimer::singleShot(0, authorize);
+    open->click();
+    QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("previous draft was not changed")), 5000);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("server_names = [\"private-value\"]\n"));
 }
 
 void UiTest::integrationHealth()

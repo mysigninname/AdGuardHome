@@ -662,6 +662,23 @@ bool readSecureFile(const char *path, qint64 limit, QByteArray &contents)
         && contents.size() == info.st_size;
 }
 
+int readDnscryptConfig()
+{
+    if (!secureDirectory("/") || !secureDirectory("/opt")
+        || !secureDirectory("/opt/dnscrypt-proxy"))
+        return 78;
+    QByteArray contents;
+    if (!readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, contents)
+        || contents.isEmpty())
+        return 80;
+    QStringDecoder decoder(QStringDecoder::Utf8);
+    const QString text = decoder.decode(contents);
+    if (decoder.hasError() || text.contains(QChar::Null))
+        return 80;
+    return std::fwrite(contents.constData(), 1, contents.size(), stdout)
+                   == static_cast<size_t>(contents.size()) && std::fflush(stdout) == 0 ? 0 : 74;
+}
+
 bool fileDigest(const char *path, qint64 limit, QByteArray &digest)
 {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -1078,6 +1095,12 @@ int main(int argc, char **argv)
         if (lock.result() != 0)
             return lock.result();
         return prepareDnscryptConfig(argv[2], argv[3]);
+    }
+    if (argc == 2 && ::strcmp(argv[1], "read-dnscrypt-config") == 0) {
+        OperationLock lock;
+        if (lock.result() != 0)
+            return lock.result();
+        return readDnscryptConfig();
     }
     if (argc == 6 && ::strcmp(argv[1], "install") == 0) {
         if (!validInit(argv[2]) || !validService(argv[3]) || !validDigest(argv[5]))

@@ -16,7 +16,9 @@ class ConfigDraftDialog : public QDialog
     Q_OBJECT
 
 public:
-    explicit ConfigDraftDialog(QWidget *parent = nullptr);
+    explicit ConfigDraftDialog(QWidget *parent = nullptr,
+                               const QString &authorizationProgram = QString(),
+                               const QString &privilegedHelper = QString());
     void loadArchiveSample(const QString &archivePath, const QString &sha256);
 
 protected:
@@ -26,6 +28,7 @@ protected:
 private:
     bool confirmDiscard();
     void openFile();
+    void openSystemConfig();
     void saveCopy();
     void checkDraft();
     void checkListeners();
@@ -51,5 +54,7 @@ private:
     QString m_referencePath;
     QString m_archivePath;
     QString m_archiveDigest;
+    QString m_authorizationProgram;
+    QString m_privilegedHelper;
     bool m_loadingSample = false;
 };

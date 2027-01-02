@@ -354,7 +354,10 @@ not support the check.
 ## Editing an offline configuration draft
 
 The draft editor opens a user-selected dnscrypt-proxy configuration or the
-official sample for the installed version. Its Settings view groups active
+official sample for the installed version. **Open system configuration** requests authorization to read the
+fixed `/opt/dnscrypt-proxy/dnscrypt-proxy.toml` into a local draft; it does not
+apply edits, create a backup, or restart the service. Applying changes to an
+existing root-owned configuration is not implemented. Its Settings view groups active
 TOML values by table; double-click a value to edit it without rewriting other
 entries or comments. Values use TOML syntax and must retain their original
 type. Commented examples, values containing `#`, and unsupported entries must
