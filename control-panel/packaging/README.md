@@ -3,7 +3,7 @@
 The build script does not download tools or claim compatibility. It requires:
 
 - Linux `x86_64` or `aarch64`
-- CMake, Qt 6 development files, libarchive, and zlib development files
+- CMake, Qt 6 development files, libarchive, zlib, and toml++ 3.4+ development files
 - a preinstalled Sharun executable
 - a preinstalled `appimagetool`
 - a preinstalled Minisign executable (or set `MINISIGN` to its path)

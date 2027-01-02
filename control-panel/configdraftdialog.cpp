@@ -1,6 +1,7 @@
 #include "configdraftdialog.h"
 #include "configcheckcard.h"
 #include "configdraftio.h"
+#include "configsettings.h"
 
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -20,12 +21,14 @@
 #include <QTemporaryFile>
 #include <QTimer>
 #include <QSplitter>
+#include <QTabWidget>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QVBoxLayout>
 
 ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     : QDialog(parent), m_editor(new QPlainTextEdit(this)),
+      m_settings(new ConfigSettings(m_editor, this)), m_editorTabs(new QTabWidget(this)),
       m_reference(new QPlainTextEdit(this)), m_referencePane(new QWidget(this)),
       m_search(new QLineEdit(this)),
       m_source(new QLabel(tr("No file loaded."), this)),
@@ -76,7 +79,10 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     auto *draftLayout = new QVBoxLayout(draftPane);
     draftLayout->setContentsMargins(0, 0, 0, 0);
     draftLayout->addWidget(m_source);
-    draftLayout->addWidget(m_editor);
+    m_editorTabs->setAccessibleName(tr("Configuration editing modes"));
+    m_editorTabs->addTab(m_settings, tr("Settings"));
+    m_editorTabs->addTab(m_editor, tr("Raw TOML"));
+    draftLayout->addWidget(m_editorTabs);
     auto *referenceLayout = new QVBoxLayout(m_referencePane);
     referenceLayout->setContentsMargins(0, 0, 0, 0);
     referenceLayout->addWidget(m_referenceStatus);
@@ -115,6 +121,10 @@ ConfigDraftDialog::ConfigDraftDialog(QWidget *parent)
     connect(m_prepare, &QPushButton::clicked, this, &ConfigDraftDialog::prepareInitialConfig);
     connect(m_check, &QPushButton::clicked, this, &ConfigDraftDialog::checkDraft);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
+    connect(m_editorTabs, &QTabWidget::currentChanged, this, [this](int index) {
+        if (m_editorTabs->widget(index) == m_settings)
+            m_settings->refresh();
+    });
     connect(m_editor->document(), &QTextDocument::modificationChanged, this, [this](bool modified) {
         if (modified)
             m_status->setText(tr("Unsaved changes."));
@@ -127,6 +137,7 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
         return;
     m_loadingSample = true;
     m_editor->setEnabled(false);
+    m_settings->refresh();
     m_save->setEnabled(false);
     m_prepare->setEnabled(false);
     m_check->setEnabled(false);
@@ -162,6 +173,7 @@ void ConfigDraftDialog::loadArchiveSample(const QString &archivePath, const QStr
             m_editor->setPlainText(result.value(QStringLiteral("sample")).toString());
             m_editor->document()->setModified(false);
             m_editor->setEnabled(true);
+            m_settings->refresh();
             m_save->setEnabled(true);
             m_prepare->setEnabled(true);
             m_check->setEnabled(true);
@@ -212,6 +224,8 @@ void ConfigDraftDialog::findIn(QPlainTextEdit *editor)
         m_searchStatus->setText(tr("Enter text to search."));
         return;
     }
+    if (editor == m_editor)
+        m_editorTabs->setCurrentWidget(m_editor);
     const QTextCursor original = editor->textCursor();
     if (!editor->find(text)) {
         editor->moveCursor(QTextCursor::Start);
@@ -270,6 +284,7 @@ void ConfigDraftDialog::openFile()
     m_editor->setPlainText(contents);
     m_editor->document()->setModified(false);
     m_editor->setEnabled(true);
+    m_settings->refresh();
     m_save->setEnabled(true);
     m_prepare->setEnabled(true);
     m_check->setEnabled(true);

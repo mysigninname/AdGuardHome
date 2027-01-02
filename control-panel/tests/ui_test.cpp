@@ -3,6 +3,7 @@
 #include "archivefixture.h"
 #include "configcheckcard.h"
 #include "configdraftdialog.h"
+#include "configsettings.h"
 #include "integrationcard.h"
 #include "integrationbackup.h"
 #include "portcheckcard.h"
@@ -24,6 +25,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
+#include <QInputDialog>
 #include <QLibraryInfo>
 #include <QLineEdit>
 #include <QMenu>
@@ -54,6 +56,7 @@
 #include <QUdpSocket>
 #include <QTextDocument>
 #include <QTimer>
+#include <QTreeWidget>
 #include <sys/stat.h>
 #include <QtTest>
 
@@ -236,6 +239,8 @@ private slots:
     void configurationDraftSave();
     void configurationArchiveSample();
     void archiveBoundCheck();
+    void structuredSettings();
+    void structuredReleaseSample();
     void configurationDraftDiscard();
     void configurationReference();
     void integrationHealth();
@@ -1771,6 +1776,106 @@ void UiTest::configurationArchiveSample()
     }
     QVERIFY(status);
     QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Could not load the sample")), 7000);
+}
+
+void UiTest::structuredSettings()
+{
+    QPlainTextEdit editor;
+    QString original = QString::fromUtf8(
+        "#############\n# Global #\n#############\n"
+        "# comment\n\"a.b\" = 1 # keep\n[a]\nb = 2\n"
+        "message = 'caf\xc3\xa9'\nvalues = [\n  'one',\n  'two',\n]\n"
+        "commented = [\n  'one', # keep this comment\n]\n");
+    editor.setPlainText(original);
+    ConfigSettings settings(&editor);
+    settings.show();
+    settings.refresh();
+    auto *sections = settings.findChild<QTabWidget *>();
+    QVERIFY(sections);
+    bool foundHeading = false;
+    for (int i = 0; i < sections->count(); ++i)
+        foundHeading |= sections->tabText(i) == QStringLiteral("Global");
+    QVERIFY(foundHeading);
+    const auto find = [&settings](const QString &name) -> QTreeWidgetItem * {
+        for (auto *tree : settings.findChildren<QTreeWidget *>()) {
+            const auto items = tree->findItems(name, Qt::MatchExactly, 0);
+            if (!items.isEmpty())
+                return items.first();
+        }
+        return nullptr;
+    };
+    auto *dotted = find(QStringLiteral("\"a.b\""));
+    auto *nested = find(QStringLiteral("\"a\".\"b\""));
+    QVERIFY(dotted && nested && dotted != nested);
+    auto edit = [](QTreeWidgetItem *item, const QString &value) {
+        QTimer::singleShot(0, [value] {
+            auto *dialog = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            dialog->setTextValue(value);
+            dialog->accept();
+        });
+        QVERIFY(QMetaObject::invokeMethod(item->treeWidget(), "itemDoubleClicked",
+                                          Qt::DirectConnection,
+                                          Q_ARG(QTreeWidgetItem *, item), Q_ARG(int, 0)));
+        QCoreApplication::processEvents();
+    };
+    edit(dotted, QStringLiteral("3"));
+    QCOMPARE(editor.toPlainText(), original.replace(QStringLiteral("\"a.b\" = 1"),
+                                                     QStringLiteral("\"a.b\" = 3")));
+    nested = find(QStringLiteral("\"a\".\"b\""));
+    QVERIFY(nested);
+    const QString before = editor.toPlainText();
+    edit(nested, QStringLiteral("'wrong type'"));
+    QCOMPARE(editor.toPlainText(), before);
+    edit(nested, QStringLiteral("3\nother = true"));
+    QCOMPARE(editor.toPlainText(), before);
+    auto *values = find(QStringLiteral("\"a\".\"values\""));
+    QVERIFY(values);
+    edit(values, QStringLiteral("['three']"));
+    QVERIFY(editor.toPlainText().contains(QStringLiteral("values = ['three']")));
+    QVERIFY(editor.toPlainText().contains(QString::fromUtf8("message = 'caf\xc3\xa9'")));
+    QVERIFY(editor.toPlainText().contains(QStringLiteral("# keep")));
+    auto *commented = find(QStringLiteral("\"a\".\"commented\""));
+    QVERIFY(commented);
+    const QString withComment = editor.toPlainText();
+    QVERIFY(QMetaObject::invokeMethod(commented->treeWidget(), "itemDoubleClicked",
+                                      Qt::DirectConnection,
+                                      Q_ARG(QTreeWidgetItem *, commented), Q_ARG(int, 0)));
+    QCOMPARE(editor.toPlainText(), withComment);
+    values = find(QStringLiteral("\"a\".\"values\""));
+    QVERIFY(values);
+    editor.moveCursor(QTextCursor::End);
+    editor.insertPlainText(QStringLiteral("\n# changed elsewhere"));
+    const QString changed = editor.toPlainText();
+    QVERIFY(QMetaObject::invokeMethod(values->treeWidget(), "itemDoubleClicked",
+                                      Qt::DirectConnection,
+                                      Q_ARG(QTreeWidgetItem *, values), Q_ARG(int, 0)));
+    QCOMPARE(editor.toPlainText(), changed);
+    editor.setPlainText(QStringLiteral("invalid = ["));
+    settings.refresh();
+    auto *status = settings.findChild<QLabel *>();
+    QVERIFY(status && status->text().contains(QStringLiteral("not valid TOML")));
+}
+
+void UiTest::structuredReleaseSample()
+{
+    QFile sample(qEnvironmentVariable("DNS_TEST_DNSCRYPT_SAMPLE"));
+    if (!sample.open(QIODevice::ReadOnly))
+        QSKIP("A dnscrypt-proxy release sample was not provided.");
+    QPlainTextEdit editor;
+    editor.setPlainText(QString::fromUtf8(sample.readAll()));
+    ConfigSettings settings(&editor);
+    settings.refresh();
+    bool foundListen = false;
+    bool foundHeading = false;
+    for (auto *tree : settings.findChildren<QTreeWidget *>())
+        foundListen |= !tree->findItems(QStringLiteral("\"listen_addresses\""), Qt::MatchExactly, 0).isEmpty();
+    auto *sections = settings.findChild<QTabWidget *>();
+    QVERIFY(sections);
+    for (int i = 0; i < sections->count(); ++i)
+        foundHeading |= sections->tabText(i) == QStringLiteral("Server Selection");
+    QVERIFY(foundListen);
+    QVERIFY(foundHeading);
 }
 
 void UiTest::archiveBoundCheck()

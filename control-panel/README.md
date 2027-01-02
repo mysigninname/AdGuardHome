@@ -337,9 +337,13 @@ not support the check.
 ## Editing an offline configuration draft
 
 The draft editor opens a user-selected dnscrypt-proxy configuration or the
-official sample for the installed version. It is a plain-text editor, not a
-version-aware settings interface; it does not interpret settings, provide
-resolver guidance, or validate TOML. Select the appropriate official sample
+official sample for the installed version. Its Settings view groups active
+TOML values by table; double-click a value to edit it without rewriting other
+entries or comments. Values use TOML syntax and must retain their original
+type. Commented examples, values containing `#`, and unsupported entries must
+be edited in the Raw TOML view, so possible comments are not removed.
+The settings view reports TOML parsing errors, but is not version-aware and
+does not validate settings against a dnscrypt-proxy release. Select the appropriate official sample
 yourself and open it in the read-only reference pane alongside the draft. The
 panel does not verify the sample's origin or whether it matches the installed
 version. Search either pane for a setting or resolver source; searches wrap,
@@ -460,7 +464,7 @@ See `control-panel/packaging/README.md` for prerequisites and limitations.
 ## Build and run
 
 On Linux, install a C++17 compiler, CMake, Qt 6 development files (Qt Widgets
-and Qt Network), libarchive and zlib development files, and the Qt platform
+and Qt Network), libarchive, zlib, and toml++ 3.4+ development files, and the Qt platform
 plugin for your session. Then:
 
 ```sh

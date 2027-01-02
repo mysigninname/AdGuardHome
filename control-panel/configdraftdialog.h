@@ -7,6 +7,8 @@ class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QCloseEvent;
+class QTabWidget;
+class ConfigSettings;
 
 class ConfigDraftDialog : public QDialog
 {
@@ -30,6 +32,8 @@ private:
     void findIn(QPlainTextEdit *editor);
 
     QPlainTextEdit *m_editor;
+    ConfigSettings *m_settings;
+    QTabWidget *m_editorTabs;
     QPlainTextEdit *m_reference;
     QWidget *m_referencePane;
     QLineEdit *m_search;

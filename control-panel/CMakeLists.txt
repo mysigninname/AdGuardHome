@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.2 REQUIRED COMPONENTS Widgets Network DBus)
 find_package(LibArchive REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(tomlplusplus 3.4 CONFIG REQUIRED)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
@@ -26,6 +27,8 @@ qt_add_executable(dns-control-panel
     configdraftdialog.h
     configdraftio.cpp
     configdraftio.h
+    configsettings.cpp
+    configsettings.h
     portcheck.cpp
     portcheck.h
     portcheckcard.cpp
@@ -47,7 +50,7 @@ qt_add_executable(dns-control-panel
     servicestatus.cpp
     servicestatus.h
 )
-target_link_libraries(dns-control-panel PRIVATE Qt6::Widgets Qt6::Network Qt6::DBus LibArchive::LibArchive)
+target_link_libraries(dns-control-panel PRIVATE Qt6::Widgets Qt6::Network Qt6::DBus LibArchive::LibArchive tomlplusplus::tomlplusplus)
 target_compile_definitions(dns-control-panel PRIVATE DNS_CONTROL_PANEL_VERSION="${PROJECT_VERSION}")
 
 qt_add_executable(dns-archive-inspector
@@ -160,6 +163,8 @@ if(BUILD_TESTING)
         configdraftdialog.h
         configdraftio.cpp
         configdraftio.h
+        configsettings.cpp
+        configsettings.h
         portcheck.cpp
         portcheck.h
         portcheckcard.cpp
@@ -183,7 +188,7 @@ if(BUILD_TESTING)
         tests/ui_test.cpp
     )
     target_include_directories(control-panel-ui-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(control-panel-ui-test PRIVATE Qt6::Widgets Qt6::Network Qt6::DBus Qt6::Test LibArchive::LibArchive)
+    target_link_libraries(control-panel-ui-test PRIVATE Qt6::Widgets Qt6::Network Qt6::DBus Qt6::Test LibArchive::LibArchive tomlplusplus::tomlplusplus)
     target_compile_definitions(control-panel-ui-test PRIVATE DNS_CONTROL_PANEL_VERSION="${PROJECT_VERSION}")
     add_dependencies(control-panel-ui-test dns-control-panel dns-archive-inspector dns-config-sandbox)
     add_test(NAME control-panel-ui COMMAND control-panel-ui-test)
