@@ -201,12 +201,6 @@ void ArchiveCard::install()
 {
     if (!m_canInstall || m_selectedPath.isEmpty())
         return;
-    if (m_service == ServiceId::DnscryptProxy && m_backend.init != InitSystem::Systemd
-        && m_backend.init != InitSystem::Unknown) {
-        QMessageBox::warning(this, tr("Service manager not supported"),
-                             tr("dnscrypt-proxy installation currently supports systemd only."));
-        return;
-    }
     if (m_backend.init == InitSystem::Unknown) {
         QMessageBox::warning(this, tr("Service manager unavailable"),
                              tr("A supported service manager could not be identified. "
@@ -343,10 +337,8 @@ void ArchiveCard::install()
                                  "installed files changed during validation. Review them before retrying."));
         } else if (status == QProcess::NormalExit && code == 93) {
             m_report->setText(tr("Installation stopped, but cleanup could not be completed safely. "
-                                 "Review the executable, service definition, and ownership record "
+                                 "Review boot registration, the executable, service definition, and ownership record "
                                  "with an administrator before retrying."));
-        } else if (status == QProcess::NormalExit && code == 94) {
-            m_report->setText(tr("dnscrypt-proxy installation currently supports systemd only."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_report->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

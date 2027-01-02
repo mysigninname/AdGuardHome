@@ -987,8 +987,14 @@ int installAdGuard(const char *init, const char *archivePath, const char *digest
 int installDnscrypt(const char *init, const char *archivePath, const char *digest,
                     QByteArray &executableDigest, QByteArray &definitionDigest)
 {
-    if (::strcmp(init, "systemd") != 0)
-        return 94;
+    const bool systemd = ::strcmp(init, "systemd") == 0;
+    const bool sysvinit = ::strcmp(init, "sysvinit") == 0;
+    const char *definitionDirectory = systemd ? "/etc/systemd/system" : "/etc/init.d";
+    const auto secureDefinitionDirectory = [&]() {
+        return secureDirectory("/etc")
+            && (systemd ? (secureDirectory("/etc/systemd") && secureDirectory(definitionDirectory))
+                        : (secureDirectory(definitionDirectory) && secureDirectory("/run")));
+    };
     std::vector<unsigned char> executable;
     QString sample;
     if (!extractExecutable(archivePath, digest, dnscryptName, executable, &sample))
@@ -1023,8 +1029,7 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
         QList<ConfigValidator::InputFile> nowFiles;
         if (!secureDirectory("/") || !secureDirectory("/opt")
             || !secureDirectory("/opt/dnscrypt-proxy")
-            || !secureDirectory("/etc") || !secureDirectory("/etc/systemd")
-            || !secureDirectory("/etc/systemd/system")
+            || !secureDefinitionDirectory()
             || !readSecureFile("/opt/dnscrypt-proxy/dnscrypt-proxy.toml", 1024 * 1024, now)
             || now != configuration
             || !ConfigInputs::snapshot(now, QStringLiteral("/opt/dnscrypt-proxy"), &nowFiles)
@@ -1054,8 +1059,7 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
         QByteArray::fromRawData(reinterpret_cast<const char *>(executable.data()), executable.size()),
         QCryptographicHash::Sha256).toHex();
 
-    if (::strcmp(init, "systemd") == 0) {
-        const char unit[] =
+    const char unit[] =
             "[Unit]\n"
             "Description=dnscrypt-proxy\n"
             "After=network.target\n\n"
@@ -1065,79 +1069,149 @@ int installDnscrypt(const char *init, const char *archivePath, const char *diges
             "User=root\n\n"
             "[Install]\n"
             "WantedBy=multi-user.target\n";
-        if (!mkdirFixed("/etc/systemd/system", 0755)
-            || !writeService("/etc/systemd/system/dnscrypt-proxy.service", unit, definitionDigest))
+    const char sysvScript[] =
+            "#!/bin/sh\n"
+            "### BEGIN INIT INFO\n"
+            "# Provides:          dnscrypt-proxy\n"
+            "# Required-Start:    $network $remote_fs\n"
+            "# Required-Stop:     $network $remote_fs\n"
+            "# Default-Start:     2 3 4 5\n"
+            "# Default-Stop:      0 1 6\n"
+            "# Short-Description: dnscrypt-proxy\n"
+            "### END INIT INFO\n"
+            "case \"$1\" in\n"
+            " start) /sbin/start-stop-daemon --start --background --make-pidfile --pidfile /run/dnscrypt-proxy.pid --exec /opt/dnscrypt-proxy/dnscrypt-proxy -- -config /opt/dnscrypt-proxy/dnscrypt-proxy.toml -logfile /var/log/dnscrypt-proxy.log ;;\n"
+            " stop) /sbin/start-stop-daemon --stop --retry TERM/5/KILL/5 --pidfile /run/dnscrypt-proxy.pid --remove-pidfile ;;\n"
+            " restart) $0 stop; $0 start ;;\n"
+            " status) /sbin/start-stop-daemon --status --pidfile /run/dnscrypt-proxy.pid >/dev/null 2>&1 ;;\n"
+            " *) echo \"Usage: $0 {start|stop|restart|status}\" >&2; exit 2 ;;\n"
+            "esac\n";
+    const char openrcScript[] =
+            "#!/sbin/openrc-run\n"
+            "name=\"dnscrypt-proxy\"\n"
+            "command=\"/opt/dnscrypt-proxy/dnscrypt-proxy\"\n"
+            "command_args=\"-config /opt/dnscrypt-proxy/dnscrypt-proxy.toml\"\n"
+            "command_background=\"yes\"\n"
+            "pidfile=\"/run/dnscrypt-proxy.pid\"\n"
+            "depend() { need net; }\n";
+    const char *definition = definitionPath(init, dnscryptName);
+    if (!writeService(definition, systemd ? unit : sysvinit ? sysvScript : openrcScript, definitionDigest))
+        return 73;
+    if (!systemd) {
+        const int fd = ::open(definition, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0)
             return 73;
-        if (!recordOwner(init, dnscryptName, executableDigest, definitionDigest))
+        struct stat info {};
+        const bool ok = ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == 0
+            && info.st_nlink == 1 && ::fchmod(fd, 0755) == 0;
+        const bool closed = ::close(fd) == 0;
+        if (!ok || !closed)
+            return 73;
+    }
+    if (!recordOwner(init, dnscryptName, executableDigest, definitionDigest))
+        return 83;
+    const char *paths[] = {definition, "/opt/dnscrypt-proxy/dnscrypt-proxy",
+                           "/opt/dnscrypt-proxy/.dns-control-panel-owner"};
+    struct stat created[3] {};
+    for (int i = 0; i < 3; ++i) {
+        if (::lstat(paths[i], &created[i]) != 0 || !S_ISREG(created[i].st_mode)
+            || created[i].st_uid != 0 || created[i].st_nlink != 1)
             return 83;
-        const char *paths[] = {"/etc/systemd/system/dnscrypt-proxy.service",
-                               "/opt/dnscrypt-proxy/dnscrypt-proxy",
-                               "/opt/dnscrypt-proxy/.dns-control-panel-owner"};
-        struct stat created[3] {};
+    }
+    const auto artifactsUnchanged = [&]() {
+        QByteArray currentExecutable;
+        QByteArray currentDefinition;
+        if (!secureDefinitionDirectory() || !secureDirectory("/opt")
+            || !secureDirectory("/opt/dnscrypt-proxy")
+            || !fileDigest(paths[1], 256LL * 1024 * 1024, currentExecutable)
+            || currentExecutable != executableDigest
+            || !fileDigest(paths[0], 65536, currentDefinition)
+            || currentDefinition != definitionDigest || !ownedService(init, dnscryptName))
+            return false;
         for (int i = 0; i < 3; ++i) {
-            if (::lstat(paths[i], &created[i]) != 0 || !S_ISREG(created[i].st_mode)
-                || created[i].st_uid != 0 || created[i].st_nlink != 1)
-                return 83;
+            struct stat now {};
+            if (::lstat(paths[i], &now) != 0 || !S_ISREG(now.st_mode)
+                || now.st_dev != created[i].st_dev || now.st_ino != created[i].st_ino)
+                return false;
         }
-        const auto artifactsUnchanged = [&]() {
-            QByteArray currentExecutable;
-            QByteArray currentDefinition;
-            if (!secureDirectory("/etc") || !secureDirectory("/etc/systemd")
-                || !secureDirectory("/etc/systemd/system") || !secureDirectory("/opt")
-                || !secureDirectory("/opt/dnscrypt-proxy")
-                || !fileDigest(paths[1], 256LL * 1024 * 1024, currentExecutable)
-                || currentExecutable != executableDigest
-                || !fileDigest(paths[0], 65536, currentDefinition)
-                || currentDefinition != definitionDigest || !ownedService(init, dnscryptName))
+        return true;
+    };
+    const auto cleanup = [&](bool reload) {
+        if (!artifactsUnchanged())
+            return false;
+        for (const char *path : paths) {
+            if (::unlink(path) != 0)
                 return false;
-            for (int i = 0; i < 3; ++i) {
-                struct stat now {};
-                if (::lstat(paths[i], &now) != 0 || !S_ISREG(now.st_mode)
-                    || now.st_dev != created[i].st_dev || now.st_ino != created[i].st_ino)
-                    return false;
-            }
-            return true;
-        };
-        const auto cleanup = [&](bool reload) {
-            if (!artifactsUnchanged())
-                return false;
-            for (const char *path : paths) {
-                if (::unlink(path) != 0)
-                    return false;
-            }
-            if (!syncDirectory("/opt/dnscrypt-proxy") || !syncDirectory("/etc/systemd/system"))
-                return false;
-            if (reload) {
-                char *args[] = {const_cast<char *>(systemctl()),
-                                const_cast<char *>("daemon-reload"), nullptr};
-                if (run(systemctl(), args) != 0)
-                    return false;
-            }
-            return true;
-        };
-        int status = inputsUnchanged();
-        if (status != 0 || !artifactsUnchanged()) {
-            if (status == 0)
-                status = 92;
-            return cleanup(false) ? status : 93;
         }
+        if (!syncDirectory("/opt/dnscrypt-proxy") || !syncDirectory(definitionDirectory))
+            return false;
+        if (reload) {
+            char *args[] = {const_cast<char *>(systemctl()),
+                            const_cast<char *>("daemon-reload"), nullptr};
+            if (run(systemctl(), args) != 0)
+                return false;
+        }
+        return true;
+    };
+    int status = inputsUnchanged();
+    if (status != 0 || !artifactsUnchanged()) {
+        if (status == 0)
+            status = 92;
+        return cleanup(false) ? status : 93;
+    }
+    if (systemd) {
         char *reload[] = {const_cast<char *>(systemctl()), const_cast<char *>("daemon-reload"), nullptr};
         if (run(systemctl(), reload) != 0)
             return cleanup(true) ? 75 : 93;
-        status = inputsUnchanged();
-        if (status != 0 || !artifactsUnchanged()) {
-            if (status == 0)
-                status = 92;
+    } else if (sysvinit) {
+        char *enable[] = {const_cast<char *>("/usr/sbin/update-rc.d"),
+                          const_cast<char *>(dnscryptName), const_cast<char *>("defaults"), nullptr};
+        if (run("/usr/sbin/update-rc.d", enable) != 0)
+            return 75;
+    } else {
+        const char *update = isRegularExecutable("/sbin/rc-update") ? "/sbin/rc-update"
+                             : "/usr/sbin/rc-update";
+        char *enable[] = {const_cast<char *>(update), const_cast<char *>("add"),
+                          const_cast<char *>(dnscryptName), const_cast<char *>("default"), nullptr};
+        if (run(update, enable) != 0)
+            return 75;
+    }
+    status = inputsUnchanged();
+    if (status != 0 || !artifactsUnchanged()) {
+        if (status == 0)
+            status = 92;
+        if (systemd)
             return cleanup(true) ? status : 93;
+        if (!artifactsUnchanged())
+            return 93;
+        if (sysvinit) {
+            char *disable[] = {const_cast<char *>("/usr/sbin/update-rc.d"), const_cast<char *>("-f"),
+                               const_cast<char *>(dnscryptName), const_cast<char *>("remove"), nullptr};
+            if (run("/usr/sbin/update-rc.d", disable) != 0)
+                return 93;
+        } else {
+            const char *update = isRegularExecutable("/sbin/rc-update") ? "/sbin/rc-update"
+                                 : "/usr/sbin/rc-update";
+            char *disable[] = {const_cast<char *>(update), const_cast<char *>("delete"),
+                               const_cast<char *>(dnscryptName), const_cast<char *>("default"), nullptr};
+            if (run(update, disable) != 0)
+                return 93;
         }
+        return cleanup(false) ? status : 93;
+    }
+    if (systemd) {
         char *enable[] = {const_cast<char *>(systemctl()), const_cast<char *>("enable"),
                           const_cast<char *>("--now"),
                           const_cast<char *>("dnscrypt-proxy.service"), nullptr};
         if (run(systemctl(), enable) != 0)
             return 75;
-        return artifactsUnchanged() ? 0 : 83;
-    }
-    return 64;
+    } else if (sysvinit) {
+        char *start[] = {const_cast<char *>(definition), const_cast<char *>("start"), nullptr};
+        if (run(definition, start) != 0)
+            return 75;
+    } else if (runOpenRC("start", dnscryptName) != 0)
+        return 75;
+    return artifactsUnchanged() ? 0 : 83;
 }
 
 }

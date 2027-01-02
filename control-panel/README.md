@@ -267,9 +267,8 @@ type against the host; matching these does not guarantee runtime compatibility.
 The snapshot requires temporary disk space under `/tmp`. The helper finds exactly
 one executable in the tar/tar.gz and writes
 only that executable to `/opt/AdGuardHome` or `/opt/dnscrypt-proxy`. It creates
-a fixed service definition and enables and starts the service. AdGuard Home
-supports systemd, SysVinit, and OpenRC; dnscrypt-proxy installation currently
-supports systemd only. It refuses to install if the target executable, a previous
+a fixed systemd, SysVinit, or OpenRC service definition and enables and starts
+the service. It refuses to install if the target executable, a previous
 control-panel executable backup, or a same-named init script or common systemd
 unit already exists. The executable and service definition are published
 without replacing existing files. Updates and reinstalls are therefore blocked
@@ -320,8 +319,10 @@ and place them in `/opt/dnscrypt-proxy` with the permissions described above
 before installing. A missing cache, an unsupported configuration setting, a
 failed offline check, or unavailable sandbox support blocks installation.
 If inputs change after files are written but before startup, the helper attempts
-to remove its own executable, service definition and ownership record; a cleanup
-error requires manual recovery. Applying and restoring an existing system
+to undo boot registration and remove its own executable, service definition and
+ownership record; a cleanup error requires manual recovery. A failure during
+registration or startup can leave boot registration and files in place; inspect
+the service manager before retrying. Applying and restoring an existing system
 configuration is not implemented.
 
 The GUI requires confirmation and explains the destination, init system,
@@ -336,7 +337,8 @@ archive entry paths or shell commands.
 
 This is a limited local installer, not a complete package manager. It has not
 been tested on real MX Linux SysVinit or OpenRC hosts and does not implement
-rollback of service definitions or a version-aware configuration editor.
+complete rollback of failed registration or startup, or a version-aware
+configuration editor.
 Official project archives remain subject to their own runtime dependencies.
 
 ## Uninstall

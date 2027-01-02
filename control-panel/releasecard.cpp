@@ -582,12 +582,6 @@ void ReleaseCard::update()
 {
     if (!m_downloadReady || m_tempArchive.isEmpty())
         return;
-    if (m_dnscrypt && m_backend.init != InitSystem::Systemd
-        && m_backend.init != InitSystem::Unknown) {
-        QMessageBox::warning(this, tr("Service manager not supported"),
-                             tr("dnscrypt-proxy installation currently supports systemd only."));
-        return;
-    }
     if (m_backend.init == InitSystem::Unknown) {
         QMessageBox::warning(this, tr("Service manager unavailable"),
                              tr("Identify a supported active service manager before installing an update."));
@@ -689,10 +683,8 @@ void ReleaseCard::update()
                                  "installed files changed during validation. Review them before retrying."));
         } else if (status == QProcess::NormalExit && code == 93) {
             m_result->setText(tr("Installation stopped, but cleanup could not be completed safely. "
-                                 "Review the executable, service definition, and ownership record "
+                                 "Review boot registration, the executable, service definition, and ownership record "
                                  "with an administrator before retrying."));
-        } else if (status == QProcess::NormalExit && code == 94) {
-            m_result->setText(tr("dnscrypt-proxy installation currently supports systemd only."));
         } else if (status == QProcess::NormalExit && code == 83) {
             m_result->setText(tr("The service may have been installed and started, but its ownership "
                                  "record could not be saved or verified reliably. Automatic uninstall may be unavailable. "

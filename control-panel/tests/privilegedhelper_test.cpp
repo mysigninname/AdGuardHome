@@ -27,6 +27,8 @@ private slots:
     void archiveSnapshot();
     void installPreflight();
     void installReleaseValidation();
+    void installReleaseNonSystemd_data();
+    void installReleaseNonSystemd();
     void installCreatesMissingOpt();
     void installCollisions();
     void nonSystemdPrerequisites();
@@ -90,8 +92,6 @@ void PrivilegedHelperTest::installReleaseValidation()
     const QString script = QStringLiteral(
         "set -e; mkdir -p /opt/dnscrypt-proxy /etc/systemd/system; "
         "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
-        "set +e; \"$1\" install sysvinit dnscrypt-proxy \"$2\" \"$3\"; "
-        "code=$?; set -e; test \"$code\" -eq 94; "
         "for n in public-resolvers.md public-resolvers.md.minisig2 relays.md relays.md.minisig2; "
         "do cp \"$5/$n\" \"/opt/dnscrypt-proxy/$n\"; chmod 644 \"/opt/dnscrypt-proxy/$n\"; done; "
         "rm /opt/dnscrypt-proxy/relays.md.minisig2; "
@@ -133,6 +133,155 @@ void PrivilegedHelperTest::installReleaseValidation()
     QProcess process;
     process.start(bwrap, args);
     QVERIFY2(process.waitForFinished(120000), "Isolated release validation did not finish.");
+    QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+             process.readAllStandardError().constData());
+}
+
+void PrivilegedHelperTest::installReleaseNonSystemd_data()
+{
+    QTest::addColumn<QString>("init");
+    QTest::newRow("sysvinit") << QStringLiteral("sysvinit");
+    QTest::newRow("openrc") << QStringLiteral("openrc");
+}
+
+void PrivilegedHelperTest::installReleaseNonSystemd()
+{
+    QFETCH(QString, init);
+    const QString archivePath = qEnvironmentVariable("DNS_TEST_DNSCRYPT_ARCHIVE");
+    const QString samplePath = qEnvironmentVariable("DNS_TEST_DNSCRYPT_SAMPLE");
+    const QString cacheDirectory = qEnvironmentVariable("DNS_TEST_DNSCRYPT_CACHE_DIR");
+    const QString bwrap = QStringLiteral("/usr/bin/bwrap");
+    if (archivePath.isEmpty() || samplePath.isEmpty() || cacheDirectory.isEmpty()
+        || geteuid() != 0 || !QFileInfo(bwrap).isExecutable()
+        || !QFileInfo(QStringLiteral("/usr/bin/setpriv")).isExecutable()
+        || QFileInfo(QStringLiteral("/sbin")).canonicalFilePath() != QLatin1String("/usr/sbin"))
+        QSKIP("Root, merged /sbin, Bubblewrap, setpriv, and release fixtures are required.");
+    if (QSysInfo::currentCpuArchitecture() != QLatin1String("x86_64"))
+        QSKIP("The official fixture is an x86-64 executable.");
+    const QStringList namespaces{QStringLiteral("--unshare-net"), QStringLiteral("--unshare-ipc"),
+                                 QStringLiteral("--unshare-uts"),
+                                 QStringLiteral("--ro-bind"), QStringLiteral("/"), QStringLiteral("/"),
+                                 QStringLiteral("--bind"), QStringLiteral("/proc"), QStringLiteral("/proc"),
+                                 QStringLiteral("--dev"), QStringLiteral("/dev")};
+    QStringList probe = namespaces;
+    probe << QStringLiteral("--") << QStringLiteral("/usr/bin/setpriv")
+          << QStringLiteral("--reuid=nobody") << QStringLiteral("--regid=nogroup")
+          << QStringLiteral("--clear-groups") << bwrap << QStringLiteral("--unshare-all")
+          << QStringLiteral("--ro-bind") << QStringLiteral("/") << QStringLiteral("/")
+          << QStringLiteral("--proc") << QStringLiteral("/proc")
+          << QStringLiteral("--") << QStringLiteral("/bin/true");
+    if (QProcess::execute(bwrap, probe) != 0)
+        QSKIP("Nested unprivileged Bubblewrap namespaces are unavailable.");
+
+    QFile archive(archivePath);
+    QVERIFY(archive.open(QIODevice::ReadOnly));
+    const QString digest = QString::fromLatin1(
+        QCryptographicHash::hash(archive.readAll(), QCryptographicHash::Sha256).toHex());
+    const QString helper = QDir(QCoreApplication::applicationDirPath())
+                               .filePath(QStringLiteral("dns-control-helper"));
+    QTemporaryDir fixture;
+    QVERIFY(fixture.isValid());
+    const auto writeExecutable = [&](const QString &name, const QByteArray &contents) {
+        QFile file(fixture.filePath(name));
+        if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size())
+            return false;
+        file.close();
+        return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner
+                                   | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther);
+    };
+    const QByteArray updateScript(
+        "#!/bin/sh\n"
+        "printf '%s\\n' \"$*\" >> /etc/update.log\n"
+        "case \"$*\" in\n"
+        " 'dnscrypt-proxy defaults'|'add dnscrypt-proxy default')\n"
+        "  touch /etc/registered\n"
+        "  if [ -e /etc/change-config ]; then rm /etc/change-config; "
+        "printf '\\n# changed\\n' >> /opt/dnscrypt-proxy/dnscrypt-proxy.toml; fi\n"
+        "  if [ -e /etc/change-executable ]; then rm /etc/change-executable; "
+        "printf tampered >> /opt/dnscrypt-proxy/dnscrypt-proxy; fi\n"
+        "  if [ -e /etc/fail-enable ]; then exit 1; fi;;\n"
+        " '-f dnscrypt-proxy remove'|'delete dnscrypt-proxy default')\n"
+        "  if [ -e /etc/fail-disable ]; then exit 1; fi; rm -f /etc/registered;;\n"
+        " *) exit 2;;\n"
+        "esac\n"
+        "exit 0\n");
+    const QByteArray startScript(
+        "#!/bin/sh\n"
+        "printf '%s %s\\n' \"$0\" \"$*\" >> /etc/start.log\n"
+        "if [ -e /etc/fail-start ]; then exit 1; fi\n"
+        "exit 0\n");
+    QVERIFY(writeExecutable(QStringLiteral("update"), updateScript));
+    QVERIFY(writeExecutable(QStringLiteral("start"), startScript));
+    const QString script = QStringLiteral(
+        "set -e; mkdir -p /opt/dnscrypt-proxy /etc/init.d; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "for n in public-resolvers.md public-resolvers.md.minisig2 relays.md relays.md.minisig2; "
+        "do cp \"$5/$n\" \"/opt/dnscrypt-proxy/$n\"; chmod 644 \"/opt/dnscrypt-proxy/$n\"; done; "
+        "rm /opt/dnscrypt-proxy/relays.md.minisig2; "
+        "set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 90; test ! -e /etc/start.log; "
+        "cp \"$5/relays.md.minisig2\" /opt/dnscrypt-proxy/relays.md.minisig2; "
+        "chmod 644 /opt/dnscrypt-proxy/relays.md.minisig2; "
+        "touch /etc/fail-enable; set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 75; test -e /etc/registered; "
+        "test -e /opt/dnscrypt-proxy/.dns-control-panel-owner; test ! -e /etc/start.log; "
+        "rm /etc/fail-enable /etc/registered /etc/init.d/dnscrypt-proxy "
+        "/opt/dnscrypt-proxy/dnscrypt-proxy /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "touch /etc/change-config /etc/fail-disable; "
+        "set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 93; test -e /etc/registered; "
+        "test -e /etc/init.d/dnscrypt-proxy; test -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "test ! -e /etc/start.log; "
+        "rm /etc/fail-disable /etc/registered /etc/init.d/dnscrypt-proxy "
+        "/opt/dnscrypt-proxy/dnscrypt-proxy /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; touch /etc/change-config; "
+        "set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 92; test ! -e /etc/registered; "
+        "test ! -e /etc/init.d/dnscrypt-proxy; test ! -e /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test ! -e /opt/dnscrypt-proxy/.dns-control-panel-owner; test ! -e /etc/start.log; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; : > /etc/update.log; "
+        "touch /etc/change-executable; "
+        "set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 93; test -e /etc/registered; "
+        "test -e /opt/dnscrypt-proxy/dnscrypt-proxy; test ! -e /etc/start.log; "
+        "if grep -q 'remove\\|delete' /etc/update.log; then exit 1; fi; "
+        "rm /etc/registered /etc/init.d/dnscrypt-proxy "
+        "/opt/dnscrypt-proxy/dnscrypt-proxy /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "touch /etc/fail-start; set +e; \"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "code=$?; set -e; test \"$code\" -eq 75; test -e /etc/registered; "
+        "test -e /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "rm /etc/fail-start /etc/registered /etc/start.log /etc/init.d/dnscrypt-proxy "
+        "/opt/dnscrypt-proxy/dnscrypt-proxy /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "cp \"$4\" /opt/dnscrypt-proxy/dnscrypt-proxy.toml; "
+        "\"$1\" install \"$6\" dnscrypt-proxy \"$2\" \"$3\"; "
+        "test -e /etc/registered; test -f /opt/dnscrypt-proxy/dnscrypt-proxy; "
+        "test -f /opt/dnscrypt-proxy/.dns-control-panel-owner; "
+        "test \"$(stat -c '%a' /etc/init.d/dnscrypt-proxy)\" = 755; "
+        "grep -q -- '-config /opt/dnscrypt-proxy/dnscrypt-proxy.toml' /etc/init.d/dnscrypt-proxy; "
+        "if [ \"$6\" = openrc ]; then "
+        "grep -q 'command_background=\"yes\"' /etc/init.d/dnscrypt-proxy; "
+        "grep -q 'dnscrypt-proxy start' /etc/start.log; "
+        "else grep -q -- '--exec /opt/dnscrypt-proxy/dnscrypt-proxy' /etc/start.log; fi");
+    QStringList args = namespaces;
+    args << QStringLiteral("--tmpfs") << QStringLiteral("/usr/sbin");
+    for (const QString &name : {QStringLiteral("update-rc.d"), QStringLiteral("rc-update")})
+        args << QStringLiteral("--ro-bind") << fixture.filePath(QStringLiteral("update"))
+             << QStringLiteral("/usr/sbin/") + name;
+    for (const QString &name : {QStringLiteral("start-stop-daemon"), QStringLiteral("rc-service"),
+                                QStringLiteral("openrc-run")})
+        args << QStringLiteral("--ro-bind") << fixture.filePath(QStringLiteral("start"))
+             << QStringLiteral("/usr/sbin/") + name;
+    args << QStringLiteral("--tmpfs") << QStringLiteral("/opt")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/run")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/tmp")
+         << QStringLiteral("--tmpfs") << QStringLiteral("/etc")
+         << QStringLiteral("--ro-bind") << QStringLiteral("/etc/passwd") << QStringLiteral("/etc/passwd")
+         << QStringLiteral("--ro-bind") << QStringLiteral("/etc/group") << QStringLiteral("/etc/group")
+         << QStringLiteral("--") << QStringLiteral("/bin/sh") << QStringLiteral("-c") << script
+         << QStringLiteral("sh") << helper << archivePath << digest << samplePath << cacheDirectory << init;
+    QProcess process;
+    process.start(bwrap, args);
+    QVERIFY2(process.waitForFinished(120000), "Isolated non-systemd installation did not finish.");
     QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
              process.readAllStandardError().constData());
 }

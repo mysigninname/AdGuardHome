@@ -1117,16 +1117,30 @@ void UiTest::archiveInspection()
     QVERIFY(dnsConfirmation.contains(QStringLiteral("resolver caches")));
     backend.init = InitSystem::SysVinit;
     dnscrypt.setBackend(backend);
-    QString unsupportedManager;
-    QTimer::singleShot(0, [&unsupportedManager] {
+    QString sysvConfirmation;
+    QTimer::singleShot(0, [&sysvConfirmation] {
         auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
         if (dialog) {
-            unsupportedManager = dialog->text();
-            dialog->accept();
+            sysvConfirmation = dialog->text();
+            dialog->reject();
         }
     });
     dnsInstall->click();
-    QVERIFY(unsupportedManager.contains(QStringLiteral("systemd only")));
+    QVERIFY(sysvConfirmation.contains(QStringLiteral("SysVinit")));
+    QVERIFY(sysvConfirmation.contains(QStringLiteral("validates snapshots")));
+    backend.init = InitSystem::OpenRC;
+    dnscrypt.setBackend(backend);
+    QString openrcConfirmation;
+    QTimer::singleShot(0, [&openrcConfirmation] {
+        auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (dialog) {
+            openrcConfirmation = dialog->text();
+            dialog->reject();
+        }
+    });
+    dnsInstall->click();
+    QVERIFY(openrcConfirmation.contains(QStringLiteral("OpenRC")));
+    QVERIFY(openrcConfirmation.contains(QStringLiteral("validates snapshots")));
     backend.init = InitSystem::Systemd;
     card.setBackend(backend);
     QPushButton *install = nullptr;
